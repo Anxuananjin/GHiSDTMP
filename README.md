@@ -34,7 +34,8 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | `src/bin/gemm.rs` | `ghisgemm` GEMM correctness check and benchmark (SGEMM / HGEMM) |
 | `src/bin/ghis_rrdb.rs` | RRDBNet super-resolution backend in GHiSDTMP (`GhisNet`) |
 | `src/bin/pth.rs` | Pure-Rust `.pth` (zip + pickle) weight reader |
-| `Cargo.toml` / `build.cmd` | Standalone crate manifest and build script (three bins: `ghisc` / `ghisllm` / `ghisgemm`) |
+| `Cargo.toml` / `ghisbuild.exe` | Standalone crate manifest and the Rust build front-end `ghisbuild` (bins: `ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`) |
+| `src/bin/ghisbuild.rs` | Build front-end source: finds the Rust toolchain, sets up the MSVC environment (vcvars64.bat) if needed, runs `cargo build --release` |
 | `kernels/` | Kernel library (128 `.Ghisprog` files): 22 standard, 27 in `llm/`, 79 in `gemm/` |
 | `examples/` | `vector_add.Ghisprog`, `syntax_test.Ghisprog` |
 | `tools/ghis/` | Backend tools: `llvm-mc.exe` (AMDGPU assembler), `ld.lld.exe` (HSA linker) |
@@ -53,11 +54,16 @@ are created automatically when building or running.
 ## Build (requires the Rust toolchain)
 
 ```bat
-build.cmd
+ghisbuild.exe
 ```
 
-which is equivalent to `cargo build --release` in this folder. Outputs go to `target\release\`:
-`ghisc.exe`, `ghisllm.exe`, `ghisgemm.exe`.
+is the build front-end (written in Rust, `src/bin/ghisbuild.rs`, no batch script). It locates
+`cargo`, sets up the MSVC linker environment from `vcvars64.bat` when `link.exe` is not already
+on `PATH`, and runs `cargo build --release` in this folder. Outputs go to `target\release\`:
+`ghisc.exe`, `ghisllm.exe`, `ghisgemm.exe`, `ghisbuild.exe`.
+
+Options: `ghisbuild --debug`, `ghisbuild check`, `ghisbuild clean`, `ghisbuild -- <cargo args>`,
+`ghisbuild --help`. Set `GHIS_VCVARS` to a `vcvars64.bat` path to override MSVC detection.
 
 `find_root()` walks up from the executable directory looking for `kernels\` (or `Cargo.toml`), so the
 binaries can run straight from `target\release\`. Alternatively copy the three exes to `<any>\bin\`
@@ -152,7 +158,8 @@ original license.
 | `src/bin/gemm.rs` | `ghisgemm` GEMM 数值校验与基准（SGEMM / HGEMM） |
 | `src/bin/ghis_rrdb.rs` | GHiSDTMP 版 RRDBNet 超分推理后端（`GhisNet`） |
 | `src/bin/pth.rs` | 纯 Rust 的 `.pth`（zip + pickle）权重读取器 |
-| `Cargo.toml` / `build.cmd` | 独立 crate 清单与构建脚本（三个 bin：`ghisc` / `ghisllm` / `ghisgemm`） |
+| `Cargo.toml` / `ghisbuild.exe` | 独立 crate 清单与 Rust 构建前端 `ghisbuild`（四个 bin：`ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`） |
+| `src/bin/ghisbuild.rs` | 构建前端源码：定位 Rust 工具链、必要时从 vcvars64.bat 取 MSVC 环境、执行 `cargo build --release` |
 | `kernels/` | 内核库（128 个 `.Ghisprog`）：标准 22、`llm/` 27、`gemm/` 79 |
 | `examples/` | 示例：`vector_add.Ghisprog`、`syntax_test.Ghisprog` |
 | `tools/ghis/` | 后端工具：`llvm-mc.exe`（AMDGPU 汇编器）、`ld.lld.exe`（HSA 链接器） |
@@ -168,10 +175,15 @@ original license.
 ### 构建（需要 Rust 工具链）
 
 ```bat
-build.cmd
+ghisbuild.exe
 ```
 
-等价于在本目录执行 `cargo build --release`。产物在 `target\release\`：`ghisc.exe`、`ghisllm.exe`、`ghisgemm.exe`。
+构建前端（Rust 写成，`src/bin/ghisbuild.rs`，没有批处理脚本）：定位 `cargo`，若 `link.exe` 不在 `PATH`
+上则从 `vcvars64.bat` 取 MSVC 链接器环境，然后在本目录执行 `cargo build --release`。产物在
+`target\release\`：`ghisc.exe`、`ghisllm.exe`、`ghisgemm.exe`、`ghisbuild.exe`。
+
+选项：`ghisbuild --debug`、`ghisbuild check`、`ghisbuild clean`、`ghisbuild -- <cargo 参数>`、
+`ghisbuild --help`。设 `GHIS_VCVARS` 可指定 `vcvars64.bat` 路径覆盖自动探测。
 
 `find_root()` 从 exe 所在目录向上查找 `kernels\`（或 `Cargo.toml`）来确定项目根目录，
 所以可直接从 `target\release\ghisc.exe` 运行；也可把三个 exe 复制到 `<任意目录>\bin\`，且该目录下需有
