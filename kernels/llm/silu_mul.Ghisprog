@@ -1,0 +1,8 @@
+# GHiSDTMP LLM: out = silu(gate) * up; gate and up may share one buffer (up at upoff).
+#[workgroup(64, 1, 1)]
+fn silu_mul(gate: ptr<f32>, up: ptr<f32>, out: ptr<f32>, n: u32, upoff: u32):
+    let i = wid.x * 64 + lid.x
+    if i < n:
+        let g = gate[i]
+        let e = exp2((0.0 - g) * 1.4426950408889634)
+        out[i] = g / (1.0 + e) * up[upoff + i]

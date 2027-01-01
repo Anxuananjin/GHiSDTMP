@@ -1,0 +1,8 @@
+# GHiSDTMP v0.2 — Rust 的类型 + Python 的排版
+# out[i] = a[i] + b[i]
+
+#[workgroup(64, 1, 1)]
+fn vector_add(a: ptr<f32>, b: ptr<f32>, out: ptr<f32>, n: u32):
+    let i = gid.x
+    if i < n:
+        out[i] = a[i] + b[i]

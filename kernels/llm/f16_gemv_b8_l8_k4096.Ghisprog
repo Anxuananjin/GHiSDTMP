@@ -1,0 +1,191 @@
+# GHiSDTMP LLM: batched F16 GEMV, 8 tokens/call, 8 lanes/row, K=4096, R=8, 4-way.
+#[workgroup(64, 1, 1)]
+fn f16_gemv_b8_l8_k4096(w: ptr<u32>, x: ptr<f32>, y: ptr<f32>, resid: ptr<f32>, n_rows: u32, wbase: u32, add_res: u32):
+    shared red: [f32; 512]
+    let tid = lid.x
+    let q = tid >> 3
+    let r = tid & 7
+    let row = wid.x * 8 + r
+    let mut y0 = 0.0
+    let mut y1 = 0.0
+    let mut y2 = 0.0
+    let mut y3 = 0.0
+    let mut y4 = 0.0
+    let mut y5 = 0.0
+    let mut y6 = 0.0
+    let mut y7 = 0.0
+    let gbase = wbase + wid.x * 16384
+    for po in range(64):
+        let wv0 = w[gbase + (po * 4 + 0) * 64 + tid]
+        let wv1 = w[gbase + (po * 4 + 1) * 64 + tid]
+        let wv2 = w[gbase + (po * 4 + 2) * 64 + tid]
+        let wv3 = w[gbase + (po * 4 + 3) * 64 + tid]
+        let (xa0_0, xb0_0) = ld2(x, 0 + q * 512 + po * 8 + 0)
+        let (xa0_1, xb0_1) = ld2(x, 0 + q * 512 + po * 8 + 2)
+        let (xa0_2, xb0_2) = ld2(x, 0 + q * 512 + po * 8 + 4)
+        let (xa0_3, xb0_3) = ld2(x, 0 + q * 512 + po * 8 + 6)
+        y0 = fma(lo_f16(wv0), xa0_0, y0)
+        y0 = fma(hi_f16(wv0), xb0_0, y0)
+        y0 = fma(lo_f16(wv1), xa0_1, y0)
+        y0 = fma(hi_f16(wv1), xb0_1, y0)
+        y0 = fma(lo_f16(wv2), xa0_2, y0)
+        y0 = fma(hi_f16(wv2), xb0_2, y0)
+        y0 = fma(lo_f16(wv3), xa0_3, y0)
+        y0 = fma(hi_f16(wv3), xb0_3, y0)
+        let (xa1_0, xb1_0) = ld2(x, 4096 + q * 512 + po * 8 + 0)
+        let (xa1_1, xb1_1) = ld2(x, 4096 + q * 512 + po * 8 + 2)
+        let (xa1_2, xb1_2) = ld2(x, 4096 + q * 512 + po * 8 + 4)
+        let (xa1_3, xb1_3) = ld2(x, 4096 + q * 512 + po * 8 + 6)
+        y1 = fma(lo_f16(wv0), xa1_0, y1)
+        y1 = fma(hi_f16(wv0), xb1_0, y1)
+        y1 = fma(lo_f16(wv1), xa1_1, y1)
+        y1 = fma(hi_f16(wv1), xb1_1, y1)
+        y1 = fma(lo_f16(wv2), xa1_2, y1)
+        y1 = fma(hi_f16(wv2), xb1_2, y1)
+        y1 = fma(lo_f16(wv3), xa1_3, y1)
+        y1 = fma(hi_f16(wv3), xb1_3, y1)
+        let (xa2_0, xb2_0) = ld2(x, 8192 + q * 512 + po * 8 + 0)
+        let (xa2_1, xb2_1) = ld2(x, 8192 + q * 512 + po * 8 + 2)
+        let (xa2_2, xb2_2) = ld2(x, 8192 + q * 512 + po * 8 + 4)
+        let (xa2_3, xb2_3) = ld2(x, 8192 + q * 512 + po * 8 + 6)
+        y2 = fma(lo_f16(wv0), xa2_0, y2)
+        y2 = fma(hi_f16(wv0), xb2_0, y2)
+        y2 = fma(lo_f16(wv1), xa2_1, y2)
+        y2 = fma(hi_f16(wv1), xb2_1, y2)
+        y2 = fma(lo_f16(wv2), xa2_2, y2)
+        y2 = fma(hi_f16(wv2), xb2_2, y2)
+        y2 = fma(lo_f16(wv3), xa2_3, y2)
+        y2 = fma(hi_f16(wv3), xb2_3, y2)
+        let (xa3_0, xb3_0) = ld2(x, 12288 + q * 512 + po * 8 + 0)
+        let (xa3_1, xb3_1) = ld2(x, 12288 + q * 512 + po * 8 + 2)
+        let (xa3_2, xb3_2) = ld2(x, 12288 + q * 512 + po * 8 + 4)
+        let (xa3_3, xb3_3) = ld2(x, 12288 + q * 512 + po * 8 + 6)
+        y3 = fma(lo_f16(wv0), xa3_0, y3)
+        y3 = fma(hi_f16(wv0), xb3_0, y3)
+        y3 = fma(lo_f16(wv1), xa3_1, y3)
+        y3 = fma(hi_f16(wv1), xb3_1, y3)
+        y3 = fma(lo_f16(wv2), xa3_2, y3)
+        y3 = fma(hi_f16(wv2), xb3_2, y3)
+        y3 = fma(lo_f16(wv3), xa3_3, y3)
+        y3 = fma(hi_f16(wv3), xb3_3, y3)
+        let (xa4_0, xb4_0) = ld2(x, 16384 + q * 512 + po * 8 + 0)
+        let (xa4_1, xb4_1) = ld2(x, 16384 + q * 512 + po * 8 + 2)
+        let (xa4_2, xb4_2) = ld2(x, 16384 + q * 512 + po * 8 + 4)
+        let (xa4_3, xb4_3) = ld2(x, 16384 + q * 512 + po * 8 + 6)
+        y4 = fma(lo_f16(wv0), xa4_0, y4)
+        y4 = fma(hi_f16(wv0), xb4_0, y4)
+        y4 = fma(lo_f16(wv1), xa4_1, y4)
+        y4 = fma(hi_f16(wv1), xb4_1, y4)
+        y4 = fma(lo_f16(wv2), xa4_2, y4)
+        y4 = fma(hi_f16(wv2), xb4_2, y4)
+        y4 = fma(lo_f16(wv3), xa4_3, y4)
+        y4 = fma(hi_f16(wv3), xb4_3, y4)
+        let (xa5_0, xb5_0) = ld2(x, 20480 + q * 512 + po * 8 + 0)
+        let (xa5_1, xb5_1) = ld2(x, 20480 + q * 512 + po * 8 + 2)
+        let (xa5_2, xb5_2) = ld2(x, 20480 + q * 512 + po * 8 + 4)
+        let (xa5_3, xb5_3) = ld2(x, 20480 + q * 512 + po * 8 + 6)
+        y5 = fma(lo_f16(wv0), xa5_0, y5)
+        y5 = fma(hi_f16(wv0), xb5_0, y5)
+        y5 = fma(lo_f16(wv1), xa5_1, y5)
+        y5 = fma(hi_f16(wv1), xb5_1, y5)
+        y5 = fma(lo_f16(wv2), xa5_2, y5)
+        y5 = fma(hi_f16(wv2), xb5_2, y5)
+        y5 = fma(lo_f16(wv3), xa5_3, y5)
+        y5 = fma(hi_f16(wv3), xb5_3, y5)
+        let (xa6_0, xb6_0) = ld2(x, 24576 + q * 512 + po * 8 + 0)
+        let (xa6_1, xb6_1) = ld2(x, 24576 + q * 512 + po * 8 + 2)
+        let (xa6_2, xb6_2) = ld2(x, 24576 + q * 512 + po * 8 + 4)
+        let (xa6_3, xb6_3) = ld2(x, 24576 + q * 512 + po * 8 + 6)
+        y6 = fma(lo_f16(wv0), xa6_0, y6)
+        y6 = fma(hi_f16(wv0), xb6_0, y6)
+        y6 = fma(lo_f16(wv1), xa6_1, y6)
+        y6 = fma(hi_f16(wv1), xb6_1, y6)
+        y6 = fma(lo_f16(wv2), xa6_2, y6)
+        y6 = fma(hi_f16(wv2), xb6_2, y6)
+        y6 = fma(lo_f16(wv3), xa6_3, y6)
+        y6 = fma(hi_f16(wv3), xb6_3, y6)
+        let (xa7_0, xb7_0) = ld2(x, 28672 + q * 512 + po * 8 + 0)
+        let (xa7_1, xb7_1) = ld2(x, 28672 + q * 512 + po * 8 + 2)
+        let (xa7_2, xb7_2) = ld2(x, 28672 + q * 512 + po * 8 + 4)
+        let (xa7_3, xb7_3) = ld2(x, 28672 + q * 512 + po * 8 + 6)
+        y7 = fma(lo_f16(wv0), xa7_0, y7)
+        y7 = fma(hi_f16(wv0), xb7_0, y7)
+        y7 = fma(lo_f16(wv1), xa7_1, y7)
+        y7 = fma(hi_f16(wv1), xb7_1, y7)
+        y7 = fma(lo_f16(wv2), xa7_2, y7)
+        y7 = fma(hi_f16(wv2), xb7_2, y7)
+        y7 = fma(lo_f16(wv3), xa7_3, y7)
+        y7 = fma(hi_f16(wv3), xb7_3, y7)
+    red[0 + tid] = y0
+    red[64 + tid] = y1
+    red[128 + tid] = y2
+    red[192 + tid] = y3
+    red[256 + tid] = y4
+    red[320 + tid] = y5
+    red[384 + tid] = y6
+    red[448 + tid] = y7
+    barrier()
+    if tid < 8:
+        let mut s0 = 0.0
+        for qq in range(8):
+            s0 += red[0 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s0 += resid[0 * n_rows + row]
+            y[0 * n_rows + row] = s0
+    if tid < 8:
+        let mut s1 = 0.0
+        for qq in range(8):
+            s1 += red[64 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s1 += resid[1 * n_rows + row]
+            y[1 * n_rows + row] = s1
+    if tid < 8:
+        let mut s2 = 0.0
+        for qq in range(8):
+            s2 += red[128 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s2 += resid[2 * n_rows + row]
+            y[2 * n_rows + row] = s2
+    if tid < 8:
+        let mut s3 = 0.0
+        for qq in range(8):
+            s3 += red[192 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s3 += resid[3 * n_rows + row]
+            y[3 * n_rows + row] = s3
+    if tid < 8:
+        let mut s4 = 0.0
+        for qq in range(8):
+            s4 += red[256 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s4 += resid[4 * n_rows + row]
+            y[4 * n_rows + row] = s4
+    if tid < 8:
+        let mut s5 = 0.0
+        for qq in range(8):
+            s5 += red[320 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s5 += resid[5 * n_rows + row]
+            y[5 * n_rows + row] = s5
+    if tid < 8:
+        let mut s6 = 0.0
+        for qq in range(8):
+            s6 += red[384 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s6 += resid[6 * n_rows + row]
+            y[6 * n_rows + row] = s6
+    if tid < 8:
+        let mut s7 = 0.0
+        for qq in range(8):
+            s7 += red[448 + qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s7 += resid[7 * n_rows + row]
+            y[7 * n_rows + row] = s7

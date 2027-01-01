@@ -1,4 +1,4 @@
-
+<p align="center"><img src="assets/ghisdtmp_1024.png" width="120" alt="GHiSDTMP"></p>
 
 # GHiSDTMP
 

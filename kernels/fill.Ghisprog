@@ -1,0 +1,4 @@
+#[workgroup(64, 1, 1)]
+fn fill(out: ptr<f32>, n: u32):
+    let i = gid.x
+    out[i] = 1.0

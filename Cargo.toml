@@ -1,0 +1,30 @@
+[package]
+name = "ghisdtmp"
+version = "0.0.1"
+edition = "2021"
+autobins = false
+description = "GHiSDTMP — GPU High-Speed Direct Translation Machine Programming (gfx1031 compiler + HIP runtime)"
+license = "LicenseRef-MITNC-1.0"
+
+[[bin]]
+name = "ghisc"
+path = "src/bin/ghisc.rs"
+
+[[bin]]
+name = "ghisllm"
+path = "src/bin/llm.rs"
+
+[[bin]]
+name = "ghisgemm"
+path = "src/bin/gemm.rs"
+
+[[bin]]
+name = "ghisbuild"
+path = "src/bin/ghisbuild.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = false

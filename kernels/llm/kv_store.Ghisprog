@@ -1,0 +1,10 @@
+# GHiSDTMP LLM: pack f32 K/V rows into f16x2 KV cache [head][ctx][64 words].
+#[workgroup(64, 1, 1)]
+fn kv_store(k: ptr<f32>, v: ptr<f32>, cache: ptr<u32>, kbase: u32, vbase: u32, ctx: u32, pp: ptr<u32>):
+    let pos = pp[0]
+    let h = wid.x
+    let t = lid.x
+    let src = h * 128 + t * 2
+    let dst = h * ctx * 64 + pos * 64 + t
+    cache[kbase + dst] = pack_f16(k[src], k[src + 1])
+    cache[vbase + dst] = pack_f16(v[src], v[src + 1])

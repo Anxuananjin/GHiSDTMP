@@ -1,0 +1,35 @@
+# GHiSDTMP LLM: quantize f32 vector to Q8 (32-element groups: f32 scale, i8x4 words, i32 sums).
+#[workgroup(64, 1, 1)]
+fn quant_q8(x: ptr<f32>, xq: ptr<u32>, xs: ptr<f32>, xb: ptr<u32>, ng: u32):
+    let g = wid.x * 64 + lid.x
+    if g < ng:
+        let base = g * 32
+        let mut am = 0.0
+        for j in range(32):
+            let v = abs(x[base + j])
+            am = max(am, v)
+        let den = max(am, 0.000000000000000000000000000001)
+        let r = rcp(den)
+        let e = fma(0.0 - den, r, 1.0)
+        let r2 = fma(r, e, r)
+        let e2 = fma(0.0 - den, r2, 1.0)
+        let r3 = fma(r2, e2, r2)
+        let inv = 127.0 * r3
+        let q1 = rcp(127.0)
+        let qe = fma(0.0 - 127.0, q1, 1.0)
+        let q2 = fma(q1, qe, q1)
+        xs[g] = den * q2
+        let mut sum = 0
+        for k in range(8):
+            let mut wv = 0
+            for b in range(4):
+                let t = x[base + k * 4 + b] * inv
+                let mut qv = 0
+                if t >= 0.0:
+                    qv = to_i32(trunc(t + 0.5))
+                else:
+                    qv = to_i32(trunc(t - 0.5))
+                sum = sum + qv
+                wv = wv | ((qv & 255) << (8 * b))
+            xq[g * 8 + k] = wv
+        xb[g] = sum

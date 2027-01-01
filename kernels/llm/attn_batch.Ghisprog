@@ -1,0 +1,91 @@
+# GHiSDTMP LLM: batched causal GQA attention, one workgroup per (head, token); ctx <= 4096.
+#[workgroup(64, 1, 1)]
+fn attn_batch(q: ptr<f32>, cache: ptr<u32>, out: ptr<f32>, kbase: u32, vbase: u32, ctx: u32, pp: ptr<u32>, qstride: u32, nmax: u32):
+    let tb = wid.y
+    let n_pos = pp[tb] + 1
+    let ntiles = (nmax + 63) >> 6
+    shared qpk: [u32; 64]
+    shared ksh: [u32; 4160]
+    shared scores: [f32; 4096]
+    shared red: [f32; 64]
+    shared rsh: [f32; 4]
+    let h = wid.x
+    let t = lid.x
+    let kvh = h >> 2
+    let qb = tb * qstride + h * 128
+    qpk[t] = pack_f16(q[qb + 2 * t], q[qb + 2 * t + 1])
+    let khead = kbase + kvh * ctx * 64
+    for tile in range(ntiles):
+        let p0 = tile * 64
+        if p0 < n_pos:
+            for i in range(64):
+                let pos = p0 + i
+                if pos < n_pos:
+                    ksh[i * 65 + t] = cache[khead + pos * 64 + t]
+                else:
+                    ksh[i * 65 + t] = 0
+        barrier()
+        if p0 < n_pos:
+            let pos = p0 + t
+            if pos < n_pos:
+                let mut s = 0.0
+                let row = t * 65
+                for d in range(64):
+                    s = dot2(qpk[d], ksh[row + d], s)
+                scores[pos] = s
+        barrier()
+    barrier()
+    let mut mx = 0.0 - 1000000000.0
+    for i in range(ntiles):
+        let pos = i * 64 + t
+        if pos < n_pos:
+            let v = scores[pos]
+            if v > mx:
+                mx = v
+    red[t] = mx
+    barrier()
+    if t == 0:
+        let mut m = red[0]
+        for i in range(1, 64):
+            let v = red[i]
+            if v > m:
+                m = v
+        rsh[0] = m
+    barrier()
+    let mm = rsh[0]
+    let mut sum = 0.0
+    for i in range(ntiles):
+        let pos = i * 64 + t
+        if pos < n_pos:
+            let e = exp2((scores[pos] - mm) * 1.4426950408889634)
+            scores[pos] = e
+            sum += e
+    red[t] = sum
+    barrier()
+    if t == 0:
+        let mut s = 0.0
+        for i in range(64):
+            s += red[i]
+        rsh[1] = 1.0 / s
+    barrier()
+    let invs = rsh[1]
+    for i in range(ntiles):
+        let pos = i * 64 + t
+        if pos < n_pos:
+            scores[pos] = scores[pos] * invs
+    barrier()
+    let vhead = vbase + kvh * ctx * 64
+    let mut acc0 = 0.0
+    let mut acc1 = 0.0
+    for tile in range(ntiles):
+        let p0 = tile * 64
+        if p0 < n_pos:
+            for i in range(64):
+                let pos = p0 + i
+                if pos < n_pos:
+                    let p = scores[pos]
+                    let wv = cache[vhead + pos * 64 + t]
+                    acc0 = fma(p, lo_f16(wv), acc0)
+                    acc1 = fma(p, hi_f16(wv), acc1)
+    out[qb + 2 * t] = acc0
+    out[qb + 2 * t + 1] = acc1

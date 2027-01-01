@@ -1,0 +1,5 @@
+#[workgroup(64, 1, 1)]
+fn condfill(out: ptr<f32>, n: u32):
+    let i = gid.x
+    if i < n:
+        out[i] = 1.0

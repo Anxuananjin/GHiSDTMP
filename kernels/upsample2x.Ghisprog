@@ -1,0 +1,9 @@
+# GHiSDTMP v0.2 — nearest-neighbour 2x upsample of a planar f32 plane
+# grid = (ceil(ow / 64), oh, 1), workgroup = (64, 1, 1)
+
+#[workgroup(64, 1, 1)]
+fn upsample2x(src: ptr<f32>, out: ptr<f32>, width: u32, height: u32, ow: u32, oh: u32):
+    let x = gid.x
+    let y = gid.y
+    if x < ow and y < oh:
+        out[y * ow + x] = src[(y >> 1) * width + (x >> 1)]

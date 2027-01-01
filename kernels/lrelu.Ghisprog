@@ -1,0 +1,8 @@
+# GHiSDTMP v0.2 — leaky ReLU (slope 0.2, same as RealESRGAN RRDB)
+
+#[workgroup(64, 1, 1)]
+fn lrelu(src: ptr<f32>, out: ptr<f32>, n: u32):
+    let i = gid.x
+    if i < n:
+        let x = src[i]
+        out[i] = max(x, x * 0.2)

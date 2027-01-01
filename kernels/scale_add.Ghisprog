@@ -1,0 +1,7 @@
+# GHiSDTMP v0.2 — residual combine: out[i] = a[i] * alpha + b[i] (FMA)
+
+#[workgroup(64, 1, 1)]
+fn scale_add(a: ptr<f32>, b: ptr<f32>, out: ptr<f32>, n: u32, alpha: f32):
+    let i = gid.x
+    if i < n:
+        out[i] = fma(a[i], alpha, b[i])

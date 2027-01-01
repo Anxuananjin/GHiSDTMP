@@ -1,0 +1,13 @@
+# GHiSDTMP LLM: RoPE NeoX-style (pairs i, i+64), head_dim=128, cos/sin tables [ctx][64].
+#[workgroup(64, 1, 1)]
+fn rope128(x: ptr<f32>, cos_t: ptr<f32>, sin_t: ptr<f32>, pp: ptr<u32>):
+    let pos = pp[0]
+    let h = wid.x
+    let t = lid.x
+    let base = h * 128
+    let c = cos_t[pos * 64 + t]
+    let s = sin_t[pos * 64 + t]
+    let a = x[base + t]
+    let b = x[base + t + 64]
+    x[base + t] = a * c - b * s
+    x[base + t + 64] = a * s + b * c

@@ -1,0 +1,62 @@
+# GHiSDTMP LLM: F16 GEMV, 8 lanes per row, K=4096, R=8 rows/wave, 8-way unrolled loads.
+#[workgroup(64, 1, 1)]
+fn f16_gemv_l8_k4096(w: ptr<u32>, x: ptr<f32>, y: ptr<f32>, resid: ptr<f32>, n_rows: u32, wbase: u32, add_res: u32):
+    shared xsh: [f32; 4128]
+    shared red: [f32; 64]
+    let tid = lid.x
+    let q = tid >> 3
+    let r = tid & 7
+    let row = wid.x * 8 + r
+    for i in range(64):
+        let idx = i * 64 + tid
+        let qq = idx >> 9
+        let off = idx & 511
+        xsh[qq * 516 + off] = x[idx]
+    barrier()
+    let gbase = wbase + wid.x * 16384
+    let xb = q * 516
+    let mut yacc = 0.0
+    for po in range(32):
+        let p0 = po * 8
+        let wv0 = w[gbase + (p0 + 0) * 64 + tid]
+        let wv1 = w[gbase + (p0 + 1) * 64 + tid]
+        let wv2 = w[gbase + (p0 + 2) * 64 + tid]
+        let wv3 = w[gbase + (p0 + 3) * 64 + tid]
+        let wv4 = w[gbase + (p0 + 4) * 64 + tid]
+        let wv5 = w[gbase + (p0 + 5) * 64 + tid]
+        let wv6 = w[gbase + (p0 + 6) * 64 + tid]
+        let wv7 = w[gbase + (p0 + 7) * 64 + tid]
+        let (xa0, xb0) = ld2(xsh, xb + (p0 + 0) * 2)
+        let (xa1, xb1) = ld2(xsh, xb + (p0 + 1) * 2)
+        let (xa2, xb2) = ld2(xsh, xb + (p0 + 2) * 2)
+        let (xa3, xb3) = ld2(xsh, xb + (p0 + 3) * 2)
+        let (xa4, xb4) = ld2(xsh, xb + (p0 + 4) * 2)
+        let (xa5, xb5) = ld2(xsh, xb + (p0 + 5) * 2)
+        let (xa6, xb6) = ld2(xsh, xb + (p0 + 6) * 2)
+        let (xa7, xb7) = ld2(xsh, xb + (p0 + 7) * 2)
+        yacc = fma(lo_f16(wv0), xa0, yacc)
+        yacc = fma(hi_f16(wv0), xb0, yacc)
+        yacc = fma(lo_f16(wv1), xa1, yacc)
+        yacc = fma(hi_f16(wv1), xb1, yacc)
+        yacc = fma(lo_f16(wv2), xa2, yacc)
+        yacc = fma(hi_f16(wv2), xb2, yacc)
+        yacc = fma(lo_f16(wv3), xa3, yacc)
+        yacc = fma(hi_f16(wv3), xb3, yacc)
+        yacc = fma(lo_f16(wv4), xa4, yacc)
+        yacc = fma(hi_f16(wv4), xb4, yacc)
+        yacc = fma(lo_f16(wv5), xa5, yacc)
+        yacc = fma(hi_f16(wv5), xb5, yacc)
+        yacc = fma(lo_f16(wv6), xa6, yacc)
+        yacc = fma(hi_f16(wv6), xb6, yacc)
+        yacc = fma(lo_f16(wv7), xa7, yacc)
+        yacc = fma(hi_f16(wv7), xb7, yacc)
+    red[tid] = yacc
+    barrier()
+    if tid < 8:
+        let mut s = 0.0
+        for qq in range(8):
+            s += red[qq * 8 + tid]
+        if row < n_rows:
+            if add_res != 0:
+                s += resid[row]
+            y[row] = s

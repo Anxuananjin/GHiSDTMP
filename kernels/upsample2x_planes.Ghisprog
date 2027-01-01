@@ -1,0 +1,10 @@
+# GHiSDTMP v0.2 — nearest-neighbour 2x upsample for a batch of planar f32 tensors.
+# grid = (ceil(ow / 64), oh, planes), workgroup = (64, 1, 1)
+
+#[workgroup(64, 1, 1)]
+fn upsample2x_planes(src: ptr<f32>, out: ptr<f32>, width: u32, height: u32, ow: u32, oh: u32):
+    let x = gid.x
+    let y = gid.y
+    let p = wid.z
+    if x < ow and y < oh:
+        out[(p * oh + y) * ow + x] = src[(p * height + (y >> 1)) * width + (x >> 1)]

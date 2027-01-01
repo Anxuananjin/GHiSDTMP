@@ -1,0 +1,28 @@
+# GHiSDTMP v0.2 语法自测：混合 Rust 与 Python 写法
+# out[i] = 分类结果（0/1/2/3），检验 elif / and / or / not / as / += / let mut / range / len
+
+#[workgroup(64, 1, 1)]
+fn syntax_test(out: ptr<f32>, n: u32):
+    shared lut: [u32; 8]
+
+    let i = gid.x
+    if i < 8:
+        lut[i] = i * 2
+    barrier()
+
+    if i < n:
+        let mut v = 0.0
+        let k = i as f32 / 4.0
+        let flag: bool = (k > 1.0) and not (k > 3.0)
+        if not flag:
+            v = 0.0
+        elif k <= 1.0 or i == 0:
+            v = 1.0
+            v += 0.5
+        else:
+            v = 2.0
+            v *= 2.0
+        if i < len(lut):
+            v += lut[i] as f32
+            v -= 1.0
+        out[i] = v

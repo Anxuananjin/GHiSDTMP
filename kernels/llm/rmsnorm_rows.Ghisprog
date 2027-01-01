@@ -1,0 +1,101 @@
+# GHiSDTMP LLM: RMSNorm over rows of a [n_rows, dim] f32 buffer (bases are float offsets).
+# workgroup 256 threads per row, 8-way unrolled loads, tree reduction.
+#[workgroup(256, 1, 1)]
+fn rmsnorm_rows(x: ptr<f32>, w: ptr<f32>, y: ptr<f32>, dim: u32, eps: f32, xbase: u32, wbase: u32, ybase: u32):
+    shared red: [f32; 256]
+    shared rsh: [f32; 2]
+    let row = wid.x
+    let tid = lid.x
+    let base = xbase + row * dim
+    let wb = wbase
+    let yb = ybase + row * dim
+    let iters = (dim + 2047) >> 11
+    let mut sq = 0.0
+    for i in range(iters):
+        let ib = i * 2048 + tid
+        if ib + 1792 < dim:
+            let v0 = x[base + ib + 0]
+            let v1 = x[base + ib + 256]
+            let v2 = x[base + ib + 512]
+            let v3 = x[base + ib + 768]
+            let v4 = x[base + ib + 1024]
+            let v5 = x[base + ib + 1280]
+            let v6 = x[base + ib + 1536]
+            let v7 = x[base + ib + 1792]
+            sq = fma(v0, v0, sq)
+            sq = fma(v1, v1, sq)
+            sq = fma(v2, v2, sq)
+            sq = fma(v3, v3, sq)
+            sq = fma(v4, v4, sq)
+            sq = fma(v5, v5, sq)
+            sq = fma(v6, v6, sq)
+            sq = fma(v7, v7, sq)
+        if ib + 1792 >= dim:
+            for k in range(8):
+                let idx = ib + k * 256
+                if idx < dim:
+                    let v = x[base + idx]
+                    sq = fma(v, v, sq)
+    red[tid] = sq
+    barrier()
+    if tid < 128:
+        red[tid] = red[tid] + red[tid + 128]
+    barrier()
+    if tid < 64:
+        red[tid] = red[tid] + red[tid + 64]
+    barrier()
+    if tid < 32:
+        red[tid] = red[tid] + red[tid + 32]
+    barrier()
+    if tid < 16:
+        red[tid] = red[tid] + red[tid + 16]
+    barrier()
+    if tid < 8:
+        red[tid] = red[tid] + red[tid + 8]
+    barrier()
+    if tid < 4:
+        red[tid] = red[tid] + red[tid + 4]
+    barrier()
+    if tid < 2:
+        red[tid] = red[tid] + red[tid + 2]
+    barrier()
+    if tid < 1:
+        red[tid] = red[tid] + red[tid + 1]
+    barrier()
+    if tid == 0:
+        let m = red[0] / to_f32(dim)
+        rsh[0] = 1.0 / sqrt(m + eps)
+    barrier()
+    let scale = rsh[0]
+    for i in range(iters):
+        let ib = i * 2048 + tid
+        if ib + 1792 < dim:
+            let v0 = x[base + ib + 0]
+            let v1 = x[base + ib + 256]
+            let v2 = x[base + ib + 512]
+            let v3 = x[base + ib + 768]
+            let v4 = x[base + ib + 1024]
+            let v5 = x[base + ib + 1280]
+            let v6 = x[base + ib + 1536]
+            let v7 = x[base + ib + 1792]
+            let w0 = w[wb + ib + 0]
+            let w1 = w[wb + ib + 256]
+            let w2 = w[wb + ib + 512]
+            let w3 = w[wb + ib + 768]
+            let w4 = w[wb + ib + 1024]
+            let w5 = w[wb + ib + 1280]
+            let w6 = w[wb + ib + 1536]
+            let w7 = w[wb + ib + 1792]
+            y[yb + ib + 0] = v0 * scale * w0
+            y[yb + ib + 256] = v1 * scale * w1
+            y[yb + ib + 512] = v2 * scale * w2
+            y[yb + ib + 768] = v3 * scale * w3
+            y[yb + ib + 1024] = v4 * scale * w4
+            y[yb + ib + 1280] = v5 * scale * w5
+            y[yb + ib + 1536] = v6 * scale * w6
+            y[yb + ib + 1792] = v7 * scale * w7
+        if ib + 1792 >= dim:
+            for k in range(8):
+                let idx = ib + k * 256
+                if idx < dim:
+                    y[yb + idx] = x[base + idx] * scale * w[wb + idx]

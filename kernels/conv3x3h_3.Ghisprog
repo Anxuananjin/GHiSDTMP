@@ -1,0 +1,1701 @@
+# GHiSDTMP v5 — 3x3 convolution (f16, 3 input buffer(s)).
+# Register-blocked: 16 pixels x 4 output channels = 64 accumulators per thread.
+# Workgroup 4x4x8 = 128 threads; grid = (ceil(w/64), ceil(h/4), ceil(cout/32)).
+# LDS: ld4 vectors, tile stride 68 (16B aligned), row-level software pipelining.
+# fp16: weights wpack[(pair*9+e)*cout+co] (u32 f16x2), tile packed f16x2 channels;
+#       dot2 accumulates in f32 (v_dot2_f32_f16, 2 MACs / instruction).
+
+#[workgroup(4, 4, 8)]
+fn conv3x3h_3(
+    in0: ptr<f32>, in1: ptr<f32>, in2: ptr<f32>, in3: ptr<f32>, in4: ptr<f32>,
+    out: ptr<f32>, weights: ptr<u32>, bias: ptr<f32>,
+    height: u32, width: u32, cout: u32,
+    cin0: u32, cin1: u32, cin2: u32, cin3: u32, cin4: u32, act: u32,
+):
+    shared tile: [u32; 3264]
+    shared wsh: [u32; 2304]
+
+    let lx = lid.x
+    let ly = lid.y
+    let lz = lid.z
+    let gx = wid.x * 64
+    let gy = wid.y * 4
+    let tid = lx + ly * 4 + lz * 16
+    let ox = gx + lx * 16
+    let oy = gy + ly
+    let co = wid.z * 32 + lz * 4
+    let last = cout - 1
+    let c0 = min(co, last)
+    let c1 = min(co + 1, last)
+    let c2 = min(co + 2, last)
+    let c3 = min(co + 3, last)
+    let plane = height * width
+    let ncin = cin0 + cin1 + cin2 + cin3 + cin4
+    let valid = (oy < height) and (ox < width)
+    let b0 = bias[c0]
+    let b1 = bias[c1]
+    let b2 = bias[c2]
+    let b3 = bias[c3]
+    let mut acc00 = b0
+    let mut acc01 = b1
+    let mut acc02 = b2
+    let mut acc03 = b3
+    let mut acc10 = b0
+    let mut acc11 = b1
+    let mut acc12 = b2
+    let mut acc13 = b3
+    let mut acc20 = b0
+    let mut acc21 = b1
+    let mut acc22 = b2
+    let mut acc23 = b3
+    let mut acc30 = b0
+    let mut acc31 = b1
+    let mut acc32 = b2
+    let mut acc33 = b3
+    let mut acc40 = b0
+    let mut acc41 = b1
+    let mut acc42 = b2
+    let mut acc43 = b3
+    let mut acc50 = b0
+    let mut acc51 = b1
+    let mut acc52 = b2
+    let mut acc53 = b3
+    let mut acc60 = b0
+    let mut acc61 = b1
+    let mut acc62 = b2
+    let mut acc63 = b3
+    let mut acc70 = b0
+    let mut acc71 = b1
+    let mut acc72 = b2
+    let mut acc73 = b3
+    let mut acc80 = b0
+    let mut acc81 = b1
+    let mut acc82 = b2
+    let mut acc83 = b3
+    let mut acc90 = b0
+    let mut acc91 = b1
+    let mut acc92 = b2
+    let mut acc93 = b3
+    let mut acc100 = b0
+    let mut acc101 = b1
+    let mut acc102 = b2
+    let mut acc103 = b3
+    let mut acc110 = b0
+    let mut acc111 = b1
+    let mut acc112 = b2
+    let mut acc113 = b3
+    let mut acc120 = b0
+    let mut acc121 = b1
+    let mut acc122 = b2
+    let mut acc123 = b3
+    let mut acc130 = b0
+    let mut acc131 = b1
+    let mut acc132 = b2
+    let mut acc133 = b3
+    let mut acc140 = b0
+    let mut acc141 = b1
+    let mut acc142 = b2
+    let mut acc143 = b3
+    let mut acc150 = b0
+    let mut acc151 = b1
+    let mut acc152 = b2
+    let mut acc153 = b3
+
+    for ch0 in range((cin0 + cin1 + cin2 + cin3 + cin4 + 15) >> 4):
+        let ci_base = ch0 * 16
+        let nci = min(16, ncin - ci_base)
+        let npair = (nci + 1) >> 1
+
+        let pp0 = tid + 0
+        let rw0 = (pp0 * 993) >> 16
+        let clm0 = pp0 - rw0 * 66
+        let sxi0 = gx + clm0
+        let syi0 = gy + rw0
+        let tbi0 = rw0 * 68 + clm0
+        let ok0 = (pp0 < 396) and (sxi0 >= 1) and (sxi0 - 1 < width) and (syi0 >= 1) and (syi0 - 1 < height)
+        let cxx0 = min(max(sxi0, 1), width)
+        let cyy0 = min(max(syi0, 1), height)
+        let off0 = (cyy0 - 1) * width + (cxx0 - 1)
+        let mut v0_0 = 0.0
+        let mut v0_1 = 0.0
+        let mut v0_2 = 0.0
+        let mut v0_3 = 0.0
+        let mut v0_4 = 0.0
+        let mut v0_5 = 0.0
+        let mut v0_6 = 0.0
+        let mut v0_7 = 0.0
+        let mut v0_8 = 0.0
+        let mut v0_9 = 0.0
+        let mut v0_10 = 0.0
+        let mut v0_11 = 0.0
+        let mut v0_12 = 0.0
+        let mut v0_13 = 0.0
+        let mut v0_14 = 0.0
+        let mut v0_15 = 0.0
+        let pp1 = tid + 128
+        let rw1 = (pp1 * 993) >> 16
+        let clm1 = pp1 - rw1 * 66
+        let sxi1 = gx + clm1
+        let syi1 = gy + rw1
+        let tbi1 = rw1 * 68 + clm1
+        let ok1 = (pp1 < 396) and (sxi1 >= 1) and (sxi1 - 1 < width) and (syi1 >= 1) and (syi1 - 1 < height)
+        let cxx1 = min(max(sxi1, 1), width)
+        let cyy1 = min(max(syi1, 1), height)
+        let off1 = (cyy1 - 1) * width + (cxx1 - 1)
+        let mut v1_0 = 0.0
+        let mut v1_1 = 0.0
+        let mut v1_2 = 0.0
+        let mut v1_3 = 0.0
+        let mut v1_4 = 0.0
+        let mut v1_5 = 0.0
+        let mut v1_6 = 0.0
+        let mut v1_7 = 0.0
+        let mut v1_8 = 0.0
+        let mut v1_9 = 0.0
+        let mut v1_10 = 0.0
+        let mut v1_11 = 0.0
+        let mut v1_12 = 0.0
+        let mut v1_13 = 0.0
+        let mut v1_14 = 0.0
+        let mut v1_15 = 0.0
+        let pp2 = tid + 256
+        let rw2 = (pp2 * 993) >> 16
+        let clm2 = pp2 - rw2 * 66
+        let sxi2 = gx + clm2
+        let syi2 = gy + rw2
+        let tbi2 = rw2 * 68 + clm2
+        let ok2 = (pp2 < 396) and (sxi2 >= 1) and (sxi2 - 1 < width) and (syi2 >= 1) and (syi2 - 1 < height)
+        let cxx2 = min(max(sxi2, 1), width)
+        let cyy2 = min(max(syi2, 1), height)
+        let off2 = (cyy2 - 1) * width + (cxx2 - 1)
+        let mut v2_0 = 0.0
+        let mut v2_1 = 0.0
+        let mut v2_2 = 0.0
+        let mut v2_3 = 0.0
+        let mut v2_4 = 0.0
+        let mut v2_5 = 0.0
+        let mut v2_6 = 0.0
+        let mut v2_7 = 0.0
+        let mut v2_8 = 0.0
+        let mut v2_9 = 0.0
+        let mut v2_10 = 0.0
+        let mut v2_11 = 0.0
+        let mut v2_12 = 0.0
+        let mut v2_13 = 0.0
+        let mut v2_14 = 0.0
+        let mut v2_15 = 0.0
+        let pp3 = tid + 384
+        let rw3 = (pp3 * 993) >> 16
+        let clm3 = pp3 - rw3 * 66
+        let sxi3 = gx + clm3
+        let syi3 = gy + rw3
+        let tbi3 = rw3 * 68 + clm3
+        let ok3 = (pp3 < 396) and (sxi3 >= 1) and (sxi3 - 1 < width) and (syi3 >= 1) and (syi3 - 1 < height)
+        let cxx3 = min(max(sxi3, 1), width)
+        let cyy3 = min(max(syi3, 1), height)
+        let off3 = (cyy3 - 1) * width + (cxx3 - 1)
+        let mut v3_0 = 0.0
+        let mut v3_1 = 0.0
+        let mut v3_2 = 0.0
+        let mut v3_3 = 0.0
+        let mut v3_4 = 0.0
+        let mut v3_5 = 0.0
+        let mut v3_6 = 0.0
+        let mut v3_7 = 0.0
+        let mut v3_8 = 0.0
+        let mut v3_9 = 0.0
+        let mut v3_10 = 0.0
+        let mut v3_11 = 0.0
+        let mut v3_12 = 0.0
+        let mut v3_13 = 0.0
+        let mut v3_14 = 0.0
+        let mut v3_15 = 0.0
+        if ok0:
+            let ci0_0 = ci_base + 0
+            let ci0_1 = ci_base + 1
+            let ci0_2 = ci_base + 2
+            let ci0_3 = ci_base + 3
+            let ci0_4 = ci_base + 4
+            let ci0_5 = ci_base + 5
+            let ci0_6 = ci_base + 6
+            let ci0_7 = ci_base + 7
+            let ci0_8 = ci_base + 8
+            let ci0_9 = ci_base + 9
+            let ci0_10 = ci_base + 10
+            let ci0_11 = ci_base + 11
+            let ci0_12 = ci_base + 12
+            let ci0_13 = ci_base + 13
+            let ci0_14 = ci_base + 14
+            let ci0_15 = ci_base + 15
+            if ci0_0 < cin0:
+                v0_0 = in0[ci0_0 * plane + off0]
+            elif ci0_0 - cin0 < cin1:
+                v0_0 = in1[(ci0_0 - cin0) * plane + off0]
+            elif ci0_0 - cin0 - cin1 < cin2:
+                v0_0 = in2[(ci0_0 - cin0 - cin1) * plane + off0]
+            if ci0_1 < cin0:
+                v0_1 = in0[ci0_1 * plane + off0]
+            elif ci0_1 - cin0 < cin1:
+                v0_1 = in1[(ci0_1 - cin0) * plane + off0]
+            elif ci0_1 - cin0 - cin1 < cin2:
+                v0_1 = in2[(ci0_1 - cin0 - cin1) * plane + off0]
+            if ci0_2 < cin0:
+                v0_2 = in0[ci0_2 * plane + off0]
+            elif ci0_2 - cin0 < cin1:
+                v0_2 = in1[(ci0_2 - cin0) * plane + off0]
+            elif ci0_2 - cin0 - cin1 < cin2:
+                v0_2 = in2[(ci0_2 - cin0 - cin1) * plane + off0]
+            if ci0_3 < cin0:
+                v0_3 = in0[ci0_3 * plane + off0]
+            elif ci0_3 - cin0 < cin1:
+                v0_3 = in1[(ci0_3 - cin0) * plane + off0]
+            elif ci0_3 - cin0 - cin1 < cin2:
+                v0_3 = in2[(ci0_3 - cin0 - cin1) * plane + off0]
+            if ci0_4 < cin0:
+                v0_4 = in0[ci0_4 * plane + off0]
+            elif ci0_4 - cin0 < cin1:
+                v0_4 = in1[(ci0_4 - cin0) * plane + off0]
+            elif ci0_4 - cin0 - cin1 < cin2:
+                v0_4 = in2[(ci0_4 - cin0 - cin1) * plane + off0]
+            if ci0_5 < cin0:
+                v0_5 = in0[ci0_5 * plane + off0]
+            elif ci0_5 - cin0 < cin1:
+                v0_5 = in1[(ci0_5 - cin0) * plane + off0]
+            elif ci0_5 - cin0 - cin1 < cin2:
+                v0_5 = in2[(ci0_5 - cin0 - cin1) * plane + off0]
+            if ci0_6 < cin0:
+                v0_6 = in0[ci0_6 * plane + off0]
+            elif ci0_6 - cin0 < cin1:
+                v0_6 = in1[(ci0_6 - cin0) * plane + off0]
+            elif ci0_6 - cin0 - cin1 < cin2:
+                v0_6 = in2[(ci0_6 - cin0 - cin1) * plane + off0]
+            if ci0_7 < cin0:
+                v0_7 = in0[ci0_7 * plane + off0]
+            elif ci0_7 - cin0 < cin1:
+                v0_7 = in1[(ci0_7 - cin0) * plane + off0]
+            elif ci0_7 - cin0 - cin1 < cin2:
+                v0_7 = in2[(ci0_7 - cin0 - cin1) * plane + off0]
+            if ci0_8 < cin0:
+                v0_8 = in0[ci0_8 * plane + off0]
+            elif ci0_8 - cin0 < cin1:
+                v0_8 = in1[(ci0_8 - cin0) * plane + off0]
+            elif ci0_8 - cin0 - cin1 < cin2:
+                v0_8 = in2[(ci0_8 - cin0 - cin1) * plane + off0]
+            if ci0_9 < cin0:
+                v0_9 = in0[ci0_9 * plane + off0]
+            elif ci0_9 - cin0 < cin1:
+                v0_9 = in1[(ci0_9 - cin0) * plane + off0]
+            elif ci0_9 - cin0 - cin1 < cin2:
+                v0_9 = in2[(ci0_9 - cin0 - cin1) * plane + off0]
+            if ci0_10 < cin0:
+                v0_10 = in0[ci0_10 * plane + off0]
+            elif ci0_10 - cin0 < cin1:
+                v0_10 = in1[(ci0_10 - cin0) * plane + off0]
+            elif ci0_10 - cin0 - cin1 < cin2:
+                v0_10 = in2[(ci0_10 - cin0 - cin1) * plane + off0]
+            if ci0_11 < cin0:
+                v0_11 = in0[ci0_11 * plane + off0]
+            elif ci0_11 - cin0 < cin1:
+                v0_11 = in1[(ci0_11 - cin0) * plane + off0]
+            elif ci0_11 - cin0 - cin1 < cin2:
+                v0_11 = in2[(ci0_11 - cin0 - cin1) * plane + off0]
+            if ci0_12 < cin0:
+                v0_12 = in0[ci0_12 * plane + off0]
+            elif ci0_12 - cin0 < cin1:
+                v0_12 = in1[(ci0_12 - cin0) * plane + off0]
+            elif ci0_12 - cin0 - cin1 < cin2:
+                v0_12 = in2[(ci0_12 - cin0 - cin1) * plane + off0]
+            if ci0_13 < cin0:
+                v0_13 = in0[ci0_13 * plane + off0]
+            elif ci0_13 - cin0 < cin1:
+                v0_13 = in1[(ci0_13 - cin0) * plane + off0]
+            elif ci0_13 - cin0 - cin1 < cin2:
+                v0_13 = in2[(ci0_13 - cin0 - cin1) * plane + off0]
+            if ci0_14 < cin0:
+                v0_14 = in0[ci0_14 * plane + off0]
+            elif ci0_14 - cin0 < cin1:
+                v0_14 = in1[(ci0_14 - cin0) * plane + off0]
+            elif ci0_14 - cin0 - cin1 < cin2:
+                v0_14 = in2[(ci0_14 - cin0 - cin1) * plane + off0]
+            if ci0_15 < cin0:
+                v0_15 = in0[ci0_15 * plane + off0]
+            elif ci0_15 - cin0 < cin1:
+                v0_15 = in1[(ci0_15 - cin0) * plane + off0]
+            elif ci0_15 - cin0 - cin1 < cin2:
+                v0_15 = in2[(ci0_15 - cin0 - cin1) * plane + off0]
+        if ok1:
+            let ci1_0 = ci_base + 0
+            let ci1_1 = ci_base + 1
+            let ci1_2 = ci_base + 2
+            let ci1_3 = ci_base + 3
+            let ci1_4 = ci_base + 4
+            let ci1_5 = ci_base + 5
+            let ci1_6 = ci_base + 6
+            let ci1_7 = ci_base + 7
+            let ci1_8 = ci_base + 8
+            let ci1_9 = ci_base + 9
+            let ci1_10 = ci_base + 10
+            let ci1_11 = ci_base + 11
+            let ci1_12 = ci_base + 12
+            let ci1_13 = ci_base + 13
+            let ci1_14 = ci_base + 14
+            let ci1_15 = ci_base + 15
+            if ci1_0 < cin0:
+                v1_0 = in0[ci1_0 * plane + off1]
+            elif ci1_0 - cin0 < cin1:
+                v1_0 = in1[(ci1_0 - cin0) * plane + off1]
+            elif ci1_0 - cin0 - cin1 < cin2:
+                v1_0 = in2[(ci1_0 - cin0 - cin1) * plane + off1]
+            if ci1_1 < cin0:
+                v1_1 = in0[ci1_1 * plane + off1]
+            elif ci1_1 - cin0 < cin1:
+                v1_1 = in1[(ci1_1 - cin0) * plane + off1]
+            elif ci1_1 - cin0 - cin1 < cin2:
+                v1_1 = in2[(ci1_1 - cin0 - cin1) * plane + off1]
+            if ci1_2 < cin0:
+                v1_2 = in0[ci1_2 * plane + off1]
+            elif ci1_2 - cin0 < cin1:
+                v1_2 = in1[(ci1_2 - cin0) * plane + off1]
+            elif ci1_2 - cin0 - cin1 < cin2:
+                v1_2 = in2[(ci1_2 - cin0 - cin1) * plane + off1]
+            if ci1_3 < cin0:
+                v1_3 = in0[ci1_3 * plane + off1]
+            elif ci1_3 - cin0 < cin1:
+                v1_3 = in1[(ci1_3 - cin0) * plane + off1]
+            elif ci1_3 - cin0 - cin1 < cin2:
+                v1_3 = in2[(ci1_3 - cin0 - cin1) * plane + off1]
+            if ci1_4 < cin0:
+                v1_4 = in0[ci1_4 * plane + off1]
+            elif ci1_4 - cin0 < cin1:
+                v1_4 = in1[(ci1_4 - cin0) * plane + off1]
+            elif ci1_4 - cin0 - cin1 < cin2:
+                v1_4 = in2[(ci1_4 - cin0 - cin1) * plane + off1]
+            if ci1_5 < cin0:
+                v1_5 = in0[ci1_5 * plane + off1]
+            elif ci1_5 - cin0 < cin1:
+                v1_5 = in1[(ci1_5 - cin0) * plane + off1]
+            elif ci1_5 - cin0 - cin1 < cin2:
+                v1_5 = in2[(ci1_5 - cin0 - cin1) * plane + off1]
+            if ci1_6 < cin0:
+                v1_6 = in0[ci1_6 * plane + off1]
+            elif ci1_6 - cin0 < cin1:
+                v1_6 = in1[(ci1_6 - cin0) * plane + off1]
+            elif ci1_6 - cin0 - cin1 < cin2:
+                v1_6 = in2[(ci1_6 - cin0 - cin1) * plane + off1]
+            if ci1_7 < cin0:
+                v1_7 = in0[ci1_7 * plane + off1]
+            elif ci1_7 - cin0 < cin1:
+                v1_7 = in1[(ci1_7 - cin0) * plane + off1]
+            elif ci1_7 - cin0 - cin1 < cin2:
+                v1_7 = in2[(ci1_7 - cin0 - cin1) * plane + off1]
+            if ci1_8 < cin0:
+                v1_8 = in0[ci1_8 * plane + off1]
+            elif ci1_8 - cin0 < cin1:
+                v1_8 = in1[(ci1_8 - cin0) * plane + off1]
+            elif ci1_8 - cin0 - cin1 < cin2:
+                v1_8 = in2[(ci1_8 - cin0 - cin1) * plane + off1]
+            if ci1_9 < cin0:
+                v1_9 = in0[ci1_9 * plane + off1]
+            elif ci1_9 - cin0 < cin1:
+                v1_9 = in1[(ci1_9 - cin0) * plane + off1]
+            elif ci1_9 - cin0 - cin1 < cin2:
+                v1_9 = in2[(ci1_9 - cin0 - cin1) * plane + off1]
+            if ci1_10 < cin0:
+                v1_10 = in0[ci1_10 * plane + off1]
+            elif ci1_10 - cin0 < cin1:
+                v1_10 = in1[(ci1_10 - cin0) * plane + off1]
+            elif ci1_10 - cin0 - cin1 < cin2:
+                v1_10 = in2[(ci1_10 - cin0 - cin1) * plane + off1]
+            if ci1_11 < cin0:
+                v1_11 = in0[ci1_11 * plane + off1]
+            elif ci1_11 - cin0 < cin1:
+                v1_11 = in1[(ci1_11 - cin0) * plane + off1]
+            elif ci1_11 - cin0 - cin1 < cin2:
+                v1_11 = in2[(ci1_11 - cin0 - cin1) * plane + off1]
+            if ci1_12 < cin0:
+                v1_12 = in0[ci1_12 * plane + off1]
+            elif ci1_12 - cin0 < cin1:
+                v1_12 = in1[(ci1_12 - cin0) * plane + off1]
+            elif ci1_12 - cin0 - cin1 < cin2:
+                v1_12 = in2[(ci1_12 - cin0 - cin1) * plane + off1]
+            if ci1_13 < cin0:
+                v1_13 = in0[ci1_13 * plane + off1]
+            elif ci1_13 - cin0 < cin1:
+                v1_13 = in1[(ci1_13 - cin0) * plane + off1]
+            elif ci1_13 - cin0 - cin1 < cin2:
+                v1_13 = in2[(ci1_13 - cin0 - cin1) * plane + off1]
+            if ci1_14 < cin0:
+                v1_14 = in0[ci1_14 * plane + off1]
+            elif ci1_14 - cin0 < cin1:
+                v1_14 = in1[(ci1_14 - cin0) * plane + off1]
+            elif ci1_14 - cin0 - cin1 < cin2:
+                v1_14 = in2[(ci1_14 - cin0 - cin1) * plane + off1]
+            if ci1_15 < cin0:
+                v1_15 = in0[ci1_15 * plane + off1]
+            elif ci1_15 - cin0 < cin1:
+                v1_15 = in1[(ci1_15 - cin0) * plane + off1]
+            elif ci1_15 - cin0 - cin1 < cin2:
+                v1_15 = in2[(ci1_15 - cin0 - cin1) * plane + off1]
+        if ok2:
+            let ci2_0 = ci_base + 0
+            let ci2_1 = ci_base + 1
+            let ci2_2 = ci_base + 2
+            let ci2_3 = ci_base + 3
+            let ci2_4 = ci_base + 4
+            let ci2_5 = ci_base + 5
+            let ci2_6 = ci_base + 6
+            let ci2_7 = ci_base + 7
+            let ci2_8 = ci_base + 8
+            let ci2_9 = ci_base + 9
+            let ci2_10 = ci_base + 10
+            let ci2_11 = ci_base + 11
+            let ci2_12 = ci_base + 12
+            let ci2_13 = ci_base + 13
+            let ci2_14 = ci_base + 14
+            let ci2_15 = ci_base + 15
+            if ci2_0 < cin0:
+                v2_0 = in0[ci2_0 * plane + off2]
+            elif ci2_0 - cin0 < cin1:
+                v2_0 = in1[(ci2_0 - cin0) * plane + off2]
+            elif ci2_0 - cin0 - cin1 < cin2:
+                v2_0 = in2[(ci2_0 - cin0 - cin1) * plane + off2]
+            if ci2_1 < cin0:
+                v2_1 = in0[ci2_1 * plane + off2]
+            elif ci2_1 - cin0 < cin1:
+                v2_1 = in1[(ci2_1 - cin0) * plane + off2]
+            elif ci2_1 - cin0 - cin1 < cin2:
+                v2_1 = in2[(ci2_1 - cin0 - cin1) * plane + off2]
+            if ci2_2 < cin0:
+                v2_2 = in0[ci2_2 * plane + off2]
+            elif ci2_2 - cin0 < cin1:
+                v2_2 = in1[(ci2_2 - cin0) * plane + off2]
+            elif ci2_2 - cin0 - cin1 < cin2:
+                v2_2 = in2[(ci2_2 - cin0 - cin1) * plane + off2]
+            if ci2_3 < cin0:
+                v2_3 = in0[ci2_3 * plane + off2]
+            elif ci2_3 - cin0 < cin1:
+                v2_3 = in1[(ci2_3 - cin0) * plane + off2]
+            elif ci2_3 - cin0 - cin1 < cin2:
+                v2_3 = in2[(ci2_3 - cin0 - cin1) * plane + off2]
+            if ci2_4 < cin0:
+                v2_4 = in0[ci2_4 * plane + off2]
+            elif ci2_4 - cin0 < cin1:
+                v2_4 = in1[(ci2_4 - cin0) * plane + off2]
+            elif ci2_4 - cin0 - cin1 < cin2:
+                v2_4 = in2[(ci2_4 - cin0 - cin1) * plane + off2]
+            if ci2_5 < cin0:
+                v2_5 = in0[ci2_5 * plane + off2]
+            elif ci2_5 - cin0 < cin1:
+                v2_5 = in1[(ci2_5 - cin0) * plane + off2]
+            elif ci2_5 - cin0 - cin1 < cin2:
+                v2_5 = in2[(ci2_5 - cin0 - cin1) * plane + off2]
+            if ci2_6 < cin0:
+                v2_6 = in0[ci2_6 * plane + off2]
+            elif ci2_6 - cin0 < cin1:
+                v2_6 = in1[(ci2_6 - cin0) * plane + off2]
+            elif ci2_6 - cin0 - cin1 < cin2:
+                v2_6 = in2[(ci2_6 - cin0 - cin1) * plane + off2]
+            if ci2_7 < cin0:
+                v2_7 = in0[ci2_7 * plane + off2]
+            elif ci2_7 - cin0 < cin1:
+                v2_7 = in1[(ci2_7 - cin0) * plane + off2]
+            elif ci2_7 - cin0 - cin1 < cin2:
+                v2_7 = in2[(ci2_7 - cin0 - cin1) * plane + off2]
+            if ci2_8 < cin0:
+                v2_8 = in0[ci2_8 * plane + off2]
+            elif ci2_8 - cin0 < cin1:
+                v2_8 = in1[(ci2_8 - cin0) * plane + off2]
+            elif ci2_8 - cin0 - cin1 < cin2:
+                v2_8 = in2[(ci2_8 - cin0 - cin1) * plane + off2]
+            if ci2_9 < cin0:
+                v2_9 = in0[ci2_9 * plane + off2]
+            elif ci2_9 - cin0 < cin1:
+                v2_9 = in1[(ci2_9 - cin0) * plane + off2]
+            elif ci2_9 - cin0 - cin1 < cin2:
+                v2_9 = in2[(ci2_9 - cin0 - cin1) * plane + off2]
+            if ci2_10 < cin0:
+                v2_10 = in0[ci2_10 * plane + off2]
+            elif ci2_10 - cin0 < cin1:
+                v2_10 = in1[(ci2_10 - cin0) * plane + off2]
+            elif ci2_10 - cin0 - cin1 < cin2:
+                v2_10 = in2[(ci2_10 - cin0 - cin1) * plane + off2]
+            if ci2_11 < cin0:
+                v2_11 = in0[ci2_11 * plane + off2]
+            elif ci2_11 - cin0 < cin1:
+                v2_11 = in1[(ci2_11 - cin0) * plane + off2]
+            elif ci2_11 - cin0 - cin1 < cin2:
+                v2_11 = in2[(ci2_11 - cin0 - cin1) * plane + off2]
+            if ci2_12 < cin0:
+                v2_12 = in0[ci2_12 * plane + off2]
+            elif ci2_12 - cin0 < cin1:
+                v2_12 = in1[(ci2_12 - cin0) * plane + off2]
+            elif ci2_12 - cin0 - cin1 < cin2:
+                v2_12 = in2[(ci2_12 - cin0 - cin1) * plane + off2]
+            if ci2_13 < cin0:
+                v2_13 = in0[ci2_13 * plane + off2]
+            elif ci2_13 - cin0 < cin1:
+                v2_13 = in1[(ci2_13 - cin0) * plane + off2]
+            elif ci2_13 - cin0 - cin1 < cin2:
+                v2_13 = in2[(ci2_13 - cin0 - cin1) * plane + off2]
+            if ci2_14 < cin0:
+                v2_14 = in0[ci2_14 * plane + off2]
+            elif ci2_14 - cin0 < cin1:
+                v2_14 = in1[(ci2_14 - cin0) * plane + off2]
+            elif ci2_14 - cin0 - cin1 < cin2:
+                v2_14 = in2[(ci2_14 - cin0 - cin1) * plane + off2]
+            if ci2_15 < cin0:
+                v2_15 = in0[ci2_15 * plane + off2]
+            elif ci2_15 - cin0 < cin1:
+                v2_15 = in1[(ci2_15 - cin0) * plane + off2]
+            elif ci2_15 - cin0 - cin1 < cin2:
+                v2_15 = in2[(ci2_15 - cin0 - cin1) * plane + off2]
+        if ok3:
+            let ci3_0 = ci_base + 0
+            let ci3_1 = ci_base + 1
+            let ci3_2 = ci_base + 2
+            let ci3_3 = ci_base + 3
+            let ci3_4 = ci_base + 4
+            let ci3_5 = ci_base + 5
+            let ci3_6 = ci_base + 6
+            let ci3_7 = ci_base + 7
+            let ci3_8 = ci_base + 8
+            let ci3_9 = ci_base + 9
+            let ci3_10 = ci_base + 10
+            let ci3_11 = ci_base + 11
+            let ci3_12 = ci_base + 12
+            let ci3_13 = ci_base + 13
+            let ci3_14 = ci_base + 14
+            let ci3_15 = ci_base + 15
+            if ci3_0 < cin0:
+                v3_0 = in0[ci3_0 * plane + off3]
+            elif ci3_0 - cin0 < cin1:
+                v3_0 = in1[(ci3_0 - cin0) * plane + off3]
+            elif ci3_0 - cin0 - cin1 < cin2:
+                v3_0 = in2[(ci3_0 - cin0 - cin1) * plane + off3]
+            if ci3_1 < cin0:
+                v3_1 = in0[ci3_1 * plane + off3]
+            elif ci3_1 - cin0 < cin1:
+                v3_1 = in1[(ci3_1 - cin0) * plane + off3]
+            elif ci3_1 - cin0 - cin1 < cin2:
+                v3_1 = in2[(ci3_1 - cin0 - cin1) * plane + off3]
+            if ci3_2 < cin0:
+                v3_2 = in0[ci3_2 * plane + off3]
+            elif ci3_2 - cin0 < cin1:
+                v3_2 = in1[(ci3_2 - cin0) * plane + off3]
+            elif ci3_2 - cin0 - cin1 < cin2:
+                v3_2 = in2[(ci3_2 - cin0 - cin1) * plane + off3]
+            if ci3_3 < cin0:
+                v3_3 = in0[ci3_3 * plane + off3]
+            elif ci3_3 - cin0 < cin1:
+                v3_3 = in1[(ci3_3 - cin0) * plane + off3]
+            elif ci3_3 - cin0 - cin1 < cin2:
+                v3_3 = in2[(ci3_3 - cin0 - cin1) * plane + off3]
+            if ci3_4 < cin0:
+                v3_4 = in0[ci3_4 * plane + off3]
+            elif ci3_4 - cin0 < cin1:
+                v3_4 = in1[(ci3_4 - cin0) * plane + off3]
+            elif ci3_4 - cin0 - cin1 < cin2:
+                v3_4 = in2[(ci3_4 - cin0 - cin1) * plane + off3]
+            if ci3_5 < cin0:
+                v3_5 = in0[ci3_5 * plane + off3]
+            elif ci3_5 - cin0 < cin1:
+                v3_5 = in1[(ci3_5 - cin0) * plane + off3]
+            elif ci3_5 - cin0 - cin1 < cin2:
+                v3_5 = in2[(ci3_5 - cin0 - cin1) * plane + off3]
+            if ci3_6 < cin0:
+                v3_6 = in0[ci3_6 * plane + off3]
+            elif ci3_6 - cin0 < cin1:
+                v3_6 = in1[(ci3_6 - cin0) * plane + off3]
+            elif ci3_6 - cin0 - cin1 < cin2:
+                v3_6 = in2[(ci3_6 - cin0 - cin1) * plane + off3]
+            if ci3_7 < cin0:
+                v3_7 = in0[ci3_7 * plane + off3]
+            elif ci3_7 - cin0 < cin1:
+                v3_7 = in1[(ci3_7 - cin0) * plane + off3]
+            elif ci3_7 - cin0 - cin1 < cin2:
+                v3_7 = in2[(ci3_7 - cin0 - cin1) * plane + off3]
+            if ci3_8 < cin0:
+                v3_8 = in0[ci3_8 * plane + off3]
+            elif ci3_8 - cin0 < cin1:
+                v3_8 = in1[(ci3_8 - cin0) * plane + off3]
+            elif ci3_8 - cin0 - cin1 < cin2:
+                v3_8 = in2[(ci3_8 - cin0 - cin1) * plane + off3]
+            if ci3_9 < cin0:
+                v3_9 = in0[ci3_9 * plane + off3]
+            elif ci3_9 - cin0 < cin1:
+                v3_9 = in1[(ci3_9 - cin0) * plane + off3]
+            elif ci3_9 - cin0 - cin1 < cin2:
+                v3_9 = in2[(ci3_9 - cin0 - cin1) * plane + off3]
+            if ci3_10 < cin0:
+                v3_10 = in0[ci3_10 * plane + off3]
+            elif ci3_10 - cin0 < cin1:
+                v3_10 = in1[(ci3_10 - cin0) * plane + off3]
+            elif ci3_10 - cin0 - cin1 < cin2:
+                v3_10 = in2[(ci3_10 - cin0 - cin1) * plane + off3]
+            if ci3_11 < cin0:
+                v3_11 = in0[ci3_11 * plane + off3]
+            elif ci3_11 - cin0 < cin1:
+                v3_11 = in1[(ci3_11 - cin0) * plane + off3]
+            elif ci3_11 - cin0 - cin1 < cin2:
+                v3_11 = in2[(ci3_11 - cin0 - cin1) * plane + off3]
+            if ci3_12 < cin0:
+                v3_12 = in0[ci3_12 * plane + off3]
+            elif ci3_12 - cin0 < cin1:
+                v3_12 = in1[(ci3_12 - cin0) * plane + off3]
+            elif ci3_12 - cin0 - cin1 < cin2:
+                v3_12 = in2[(ci3_12 - cin0 - cin1) * plane + off3]
+            if ci3_13 < cin0:
+                v3_13 = in0[ci3_13 * plane + off3]
+            elif ci3_13 - cin0 < cin1:
+                v3_13 = in1[(ci3_13 - cin0) * plane + off3]
+            elif ci3_13 - cin0 - cin1 < cin2:
+                v3_13 = in2[(ci3_13 - cin0 - cin1) * plane + off3]
+            if ci3_14 < cin0:
+                v3_14 = in0[ci3_14 * plane + off3]
+            elif ci3_14 - cin0 < cin1:
+                v3_14 = in1[(ci3_14 - cin0) * plane + off3]
+            elif ci3_14 - cin0 - cin1 < cin2:
+                v3_14 = in2[(ci3_14 - cin0 - cin1) * plane + off3]
+            if ci3_15 < cin0:
+                v3_15 = in0[ci3_15 * plane + off3]
+            elif ci3_15 - cin0 < cin1:
+                v3_15 = in1[(ci3_15 - cin0) * plane + off3]
+            elif ci3_15 - cin0 - cin1 < cin2:
+                v3_15 = in2[(ci3_15 - cin0 - cin1) * plane + off3]
+        if pp0 < 396:
+            if ok0:
+                tile[tbi0 + 0] = pack_f16(v0_0, v0_1)
+                tile[tbi0 + 408] = pack_f16(v0_2, v0_3)
+                tile[tbi0 + 816] = pack_f16(v0_4, v0_5)
+                tile[tbi0 + 1224] = pack_f16(v0_6, v0_7)
+                tile[tbi0 + 1632] = pack_f16(v0_8, v0_9)
+                tile[tbi0 + 2040] = pack_f16(v0_10, v0_11)
+                tile[tbi0 + 2448] = pack_f16(v0_12, v0_13)
+                tile[tbi0 + 2856] = pack_f16(v0_14, v0_15)
+            else:
+                for k in range(8):
+                    tile[tbi0 + k * 408] = 0
+        if pp1 < 396:
+            if ok1:
+                tile[tbi1 + 0] = pack_f16(v1_0, v1_1)
+                tile[tbi1 + 408] = pack_f16(v1_2, v1_3)
+                tile[tbi1 + 816] = pack_f16(v1_4, v1_5)
+                tile[tbi1 + 1224] = pack_f16(v1_6, v1_7)
+                tile[tbi1 + 1632] = pack_f16(v1_8, v1_9)
+                tile[tbi1 + 2040] = pack_f16(v1_10, v1_11)
+                tile[tbi1 + 2448] = pack_f16(v1_12, v1_13)
+                tile[tbi1 + 2856] = pack_f16(v1_14, v1_15)
+            else:
+                for k in range(8):
+                    tile[tbi1 + k * 408] = 0
+        if pp2 < 396:
+            if ok2:
+                tile[tbi2 + 0] = pack_f16(v2_0, v2_1)
+                tile[tbi2 + 408] = pack_f16(v2_2, v2_3)
+                tile[tbi2 + 816] = pack_f16(v2_4, v2_5)
+                tile[tbi2 + 1224] = pack_f16(v2_6, v2_7)
+                tile[tbi2 + 1632] = pack_f16(v2_8, v2_9)
+                tile[tbi2 + 2040] = pack_f16(v2_10, v2_11)
+                tile[tbi2 + 2448] = pack_f16(v2_12, v2_13)
+                tile[tbi2 + 2856] = pack_f16(v2_14, v2_15)
+            else:
+                for k in range(8):
+                    tile[tbi2 + k * 408] = 0
+        if pp3 < 396:
+            if ok3:
+                tile[tbi3 + 0] = pack_f16(v3_0, v3_1)
+                tile[tbi3 + 408] = pack_f16(v3_2, v3_3)
+                tile[tbi3 + 816] = pack_f16(v3_4, v3_5)
+                tile[tbi3 + 1224] = pack_f16(v3_6, v3_7)
+                tile[tbi3 + 1632] = pack_f16(v3_8, v3_9)
+                tile[tbi3 + 2040] = pack_f16(v3_10, v3_11)
+                tile[tbi3 + 2448] = pack_f16(v3_12, v3_13)
+                tile[tbi3 + 2856] = pack_f16(v3_14, v3_15)
+            else:
+                for k in range(8):
+                    tile[tbi3 + k * 408] = 0
+
+        let pair0 = ci_base >> 1
+        let npair_tot = (ncin + 1) >> 1
+        let mut q0 = 0
+        let L0 = tid + 0
+        let r0 = L0 >> 5
+        let c0 = L0 & 31
+        let rq0 = (r0 * 7282) >> 16
+        let gp0 = pair0 + rq0
+        if gp0 < npair_tot:
+            q0 = weights[((gp0 * 9) + (r0 - rq0 * 9)) * cout + wid.z * 32 + c0]
+        let mut q1 = 0
+        let L1 = tid + 128
+        let r1 = L1 >> 5
+        let c1 = L1 & 31
+        let rq1 = (r1 * 7282) >> 16
+        let gp1 = pair0 + rq1
+        if gp1 < npair_tot:
+            q1 = weights[((gp1 * 9) + (r1 - rq1 * 9)) * cout + wid.z * 32 + c1]
+        let mut q2 = 0
+        let L2 = tid + 256
+        let r2 = L2 >> 5
+        let c2 = L2 & 31
+        let rq2 = (r2 * 7282) >> 16
+        let gp2 = pair0 + rq2
+        if gp2 < npair_tot:
+            q2 = weights[((gp2 * 9) + (r2 - rq2 * 9)) * cout + wid.z * 32 + c2]
+        let mut q3 = 0
+        let L3 = tid + 384
+        let r3 = L3 >> 5
+        let c3 = L3 & 31
+        let rq3 = (r3 * 7282) >> 16
+        let gp3 = pair0 + rq3
+        if gp3 < npair_tot:
+            q3 = weights[((gp3 * 9) + (r3 - rq3 * 9)) * cout + wid.z * 32 + c3]
+        let mut q4 = 0
+        let L4 = tid + 512
+        let r4 = L4 >> 5
+        let c4 = L4 & 31
+        let rq4 = (r4 * 7282) >> 16
+        let gp4 = pair0 + rq4
+        if gp4 < npair_tot:
+            q4 = weights[((gp4 * 9) + (r4 - rq4 * 9)) * cout + wid.z * 32 + c4]
+        let mut q5 = 0
+        let L5 = tid + 640
+        let r5 = L5 >> 5
+        let c5 = L5 & 31
+        let rq5 = (r5 * 7282) >> 16
+        let gp5 = pair0 + rq5
+        if gp5 < npair_tot:
+            q5 = weights[((gp5 * 9) + (r5 - rq5 * 9)) * cout + wid.z * 32 + c5]
+        let mut q6 = 0
+        let L6 = tid + 768
+        let r6 = L6 >> 5
+        let c6 = L6 & 31
+        let rq6 = (r6 * 7282) >> 16
+        let gp6 = pair0 + rq6
+        if gp6 < npair_tot:
+            q6 = weights[((gp6 * 9) + (r6 - rq6 * 9)) * cout + wid.z * 32 + c6]
+        let mut q7 = 0
+        let L7 = tid + 896
+        let r7 = L7 >> 5
+        let c7 = L7 & 31
+        let rq7 = (r7 * 7282) >> 16
+        let gp7 = pair0 + rq7
+        if gp7 < npair_tot:
+            q7 = weights[((gp7 * 9) + (r7 - rq7 * 9)) * cout + wid.z * 32 + c7]
+        let mut q8 = 0
+        let L8 = tid + 1024
+        let r8 = L8 >> 5
+        let c8 = L8 & 31
+        let rq8 = (r8 * 7282) >> 16
+        let gp8 = pair0 + rq8
+        if gp8 < npair_tot:
+            q8 = weights[((gp8 * 9) + (r8 - rq8 * 9)) * cout + wid.z * 32 + c8]
+        let mut q9 = 0
+        let L9 = tid + 1152
+        let r9 = L9 >> 5
+        let c9 = L9 & 31
+        let rq9 = (r9 * 7282) >> 16
+        let gp9 = pair0 + rq9
+        if gp9 < npair_tot:
+            q9 = weights[((gp9 * 9) + (r9 - rq9 * 9)) * cout + wid.z * 32 + c9]
+        let mut q10 = 0
+        let L10 = tid + 1280
+        let r10 = L10 >> 5
+        let c10 = L10 & 31
+        let rq10 = (r10 * 7282) >> 16
+        let gp10 = pair0 + rq10
+        if gp10 < npair_tot:
+            q10 = weights[((gp10 * 9) + (r10 - rq10 * 9)) * cout + wid.z * 32 + c10]
+        let mut q11 = 0
+        let L11 = tid + 1408
+        let r11 = L11 >> 5
+        let c11 = L11 & 31
+        let rq11 = (r11 * 7282) >> 16
+        let gp11 = pair0 + rq11
+        if gp11 < npair_tot:
+            q11 = weights[((gp11 * 9) + (r11 - rq11 * 9)) * cout + wid.z * 32 + c11]
+        let mut q12 = 0
+        let L12 = tid + 1536
+        let r12 = L12 >> 5
+        let c12 = L12 & 31
+        let rq12 = (r12 * 7282) >> 16
+        let gp12 = pair0 + rq12
+        if gp12 < npair_tot:
+            q12 = weights[((gp12 * 9) + (r12 - rq12 * 9)) * cout + wid.z * 32 + c12]
+        let mut q13 = 0
+        let L13 = tid + 1664
+        let r13 = L13 >> 5
+        let c13 = L13 & 31
+        let rq13 = (r13 * 7282) >> 16
+        let gp13 = pair0 + rq13
+        if gp13 < npair_tot:
+            q13 = weights[((gp13 * 9) + (r13 - rq13 * 9)) * cout + wid.z * 32 + c13]
+        let mut q14 = 0
+        let L14 = tid + 1792
+        let r14 = L14 >> 5
+        let c14 = L14 & 31
+        let rq14 = (r14 * 7282) >> 16
+        let gp14 = pair0 + rq14
+        if gp14 < npair_tot:
+            q14 = weights[((gp14 * 9) + (r14 - rq14 * 9)) * cout + wid.z * 32 + c14]
+        let mut q15 = 0
+        let L15 = tid + 1920
+        let r15 = L15 >> 5
+        let c15 = L15 & 31
+        let rq15 = (r15 * 7282) >> 16
+        let gp15 = pair0 + rq15
+        if gp15 < npair_tot:
+            q15 = weights[((gp15 * 9) + (r15 - rq15 * 9)) * cout + wid.z * 32 + c15]
+        let mut q16 = 0
+        let L16 = tid + 2048
+        let r16 = L16 >> 5
+        let c16 = L16 & 31
+        let rq16 = (r16 * 7282) >> 16
+        let gp16 = pair0 + rq16
+        if gp16 < npair_tot:
+            q16 = weights[((gp16 * 9) + (r16 - rq16 * 9)) * cout + wid.z * 32 + c16]
+        let mut q17 = 0
+        let L17 = tid + 2176
+        let r17 = L17 >> 5
+        let c17 = L17 & 31
+        let rq17 = (r17 * 7282) >> 16
+        let gp17 = pair0 + rq17
+        if gp17 < npair_tot:
+            q17 = weights[((gp17 * 9) + (r17 - rq17 * 9)) * cout + wid.z * 32 + c17]
+        wsh[L0] = q0
+        wsh[L1] = q1
+        wsh[L2] = q2
+        wsh[L3] = q3
+        wsh[L4] = q4
+        wsh[L5] = q5
+        wsh[L6] = q6
+        wsh[L7] = q7
+        wsh[L8] = q8
+        wsh[L9] = q9
+        wsh[L10] = q10
+        wsh[L11] = q11
+        wsh[L12] = q12
+        wsh[L13] = q13
+        wsh[L14] = q14
+        wsh[L15] = q15
+        wsh[L16] = q16
+        wsh[L17] = q17
+
+        barrier()
+        if valid:
+            let mut tb = ly * 68 + lx * 16
+            let mut wb = lz * 4
+            for ci in range(npair):
+                let (s0_0, s0_1, s0_2, s0_3) = ld4(tile, tb + 0)
+                let (s0_4, s0_5, s0_6, s0_7) = ld4(tile, tb + 4)
+                let (s0_8, s0_9, s0_10, s0_11) = ld4(tile, tb + 8)
+                let (s0_12, s0_13, s0_14, s0_15) = ld4(tile, tb + 12)
+                let (s0_16, s0_17, s0_18, s0_19) = ld4(tile, tb + 16)
+                let (w00_0, w00_1, w00_2, w00_3) = ld4(wsh, wb + 0)
+                let (w01_0, w01_1, w01_2, w01_3) = ld4(wsh, wb + 32)
+                let (w02_0, w02_1, w02_2, w02_3) = ld4(wsh, wb + 64)
+                let (s1_0, s1_1, s1_2, s1_3) = ld4(tile, tb + 68)
+                let (s1_4, s1_5, s1_6, s1_7) = ld4(tile, tb + 72)
+                let (s1_8, s1_9, s1_10, s1_11) = ld4(tile, tb + 76)
+                let (s1_12, s1_13, s1_14, s1_15) = ld4(tile, tb + 80)
+                let (s1_16, s1_17, s1_18, s1_19) = ld4(tile, tb + 84)
+                let (w10_0, w10_1, w10_2, w10_3) = ld4(wsh, wb + 96)
+                let (w11_0, w11_1, w11_2, w11_3) = ld4(wsh, wb + 128)
+                let (w12_0, w12_1, w12_2, w12_3) = ld4(wsh, wb + 160)
+                acc00 = dot2(s0_0, w00_0, acc00)
+                acc01 = dot2(s0_0, w00_1, acc01)
+                acc02 = dot2(s0_0, w00_2, acc02)
+                acc03 = dot2(s0_0, w00_3, acc03)
+                acc10 = dot2(s0_1, w00_0, acc10)
+                acc11 = dot2(s0_1, w00_1, acc11)
+                acc12 = dot2(s0_1, w00_2, acc12)
+                acc13 = dot2(s0_1, w00_3, acc13)
+                acc20 = dot2(s0_2, w00_0, acc20)
+                acc21 = dot2(s0_2, w00_1, acc21)
+                acc22 = dot2(s0_2, w00_2, acc22)
+                acc23 = dot2(s0_2, w00_3, acc23)
+                acc30 = dot2(s0_3, w00_0, acc30)
+                acc31 = dot2(s0_3, w00_1, acc31)
+                acc32 = dot2(s0_3, w00_2, acc32)
+                acc33 = dot2(s0_3, w00_3, acc33)
+                acc40 = dot2(s0_4, w00_0, acc40)
+                acc41 = dot2(s0_4, w00_1, acc41)
+                acc42 = dot2(s0_4, w00_2, acc42)
+                acc43 = dot2(s0_4, w00_3, acc43)
+                acc50 = dot2(s0_5, w00_0, acc50)
+                acc51 = dot2(s0_5, w00_1, acc51)
+                acc52 = dot2(s0_5, w00_2, acc52)
+                acc53 = dot2(s0_5, w00_3, acc53)
+                acc60 = dot2(s0_6, w00_0, acc60)
+                acc61 = dot2(s0_6, w00_1, acc61)
+                acc62 = dot2(s0_6, w00_2, acc62)
+                acc63 = dot2(s0_6, w00_3, acc63)
+                acc70 = dot2(s0_7, w00_0, acc70)
+                acc71 = dot2(s0_7, w00_1, acc71)
+                acc72 = dot2(s0_7, w00_2, acc72)
+                acc73 = dot2(s0_7, w00_3, acc73)
+                acc80 = dot2(s0_8, w00_0, acc80)
+                acc81 = dot2(s0_8, w00_1, acc81)
+                acc82 = dot2(s0_8, w00_2, acc82)
+                acc83 = dot2(s0_8, w00_3, acc83)
+                acc90 = dot2(s0_9, w00_0, acc90)
+                acc91 = dot2(s0_9, w00_1, acc91)
+                acc92 = dot2(s0_9, w00_2, acc92)
+                acc93 = dot2(s0_9, w00_3, acc93)
+                acc100 = dot2(s0_10, w00_0, acc100)
+                acc101 = dot2(s0_10, w00_1, acc101)
+                acc102 = dot2(s0_10, w00_2, acc102)
+                acc103 = dot2(s0_10, w00_3, acc103)
+                acc110 = dot2(s0_11, w00_0, acc110)
+                acc111 = dot2(s0_11, w00_1, acc111)
+                acc112 = dot2(s0_11, w00_2, acc112)
+                acc113 = dot2(s0_11, w00_3, acc113)
+                acc120 = dot2(s0_12, w00_0, acc120)
+                acc121 = dot2(s0_12, w00_1, acc121)
+                acc122 = dot2(s0_12, w00_2, acc122)
+                acc123 = dot2(s0_12, w00_3, acc123)
+                acc130 = dot2(s0_13, w00_0, acc130)
+                acc131 = dot2(s0_13, w00_1, acc131)
+                acc132 = dot2(s0_13, w00_2, acc132)
+                acc133 = dot2(s0_13, w00_3, acc133)
+                acc140 = dot2(s0_14, w00_0, acc140)
+                acc141 = dot2(s0_14, w00_1, acc141)
+                acc142 = dot2(s0_14, w00_2, acc142)
+                acc143 = dot2(s0_14, w00_3, acc143)
+                acc150 = dot2(s0_15, w00_0, acc150)
+                acc151 = dot2(s0_15, w00_1, acc151)
+                acc152 = dot2(s0_15, w00_2, acc152)
+                acc153 = dot2(s0_15, w00_3, acc153)
+                acc00 = dot2(s0_1, w01_0, acc00)
+                acc01 = dot2(s0_1, w01_1, acc01)
+                acc02 = dot2(s0_1, w01_2, acc02)
+                acc03 = dot2(s0_1, w01_3, acc03)
+                acc10 = dot2(s0_2, w01_0, acc10)
+                acc11 = dot2(s0_2, w01_1, acc11)
+                acc12 = dot2(s0_2, w01_2, acc12)
+                acc13 = dot2(s0_2, w01_3, acc13)
+                acc20 = dot2(s0_3, w01_0, acc20)
+                acc21 = dot2(s0_3, w01_1, acc21)
+                acc22 = dot2(s0_3, w01_2, acc22)
+                acc23 = dot2(s0_3, w01_3, acc23)
+                acc30 = dot2(s0_4, w01_0, acc30)
+                acc31 = dot2(s0_4, w01_1, acc31)
+                acc32 = dot2(s0_4, w01_2, acc32)
+                acc33 = dot2(s0_4, w01_3, acc33)
+                acc40 = dot2(s0_5, w01_0, acc40)
+                acc41 = dot2(s0_5, w01_1, acc41)
+                acc42 = dot2(s0_5, w01_2, acc42)
+                acc43 = dot2(s0_5, w01_3, acc43)
+                acc50 = dot2(s0_6, w01_0, acc50)
+                acc51 = dot2(s0_6, w01_1, acc51)
+                acc52 = dot2(s0_6, w01_2, acc52)
+                acc53 = dot2(s0_6, w01_3, acc53)
+                acc60 = dot2(s0_7, w01_0, acc60)
+                acc61 = dot2(s0_7, w01_1, acc61)
+                acc62 = dot2(s0_7, w01_2, acc62)
+                acc63 = dot2(s0_7, w01_3, acc63)
+                acc70 = dot2(s0_8, w01_0, acc70)
+                acc71 = dot2(s0_8, w01_1, acc71)
+                acc72 = dot2(s0_8, w01_2, acc72)
+                acc73 = dot2(s0_8, w01_3, acc73)
+                acc80 = dot2(s0_9, w01_0, acc80)
+                acc81 = dot2(s0_9, w01_1, acc81)
+                acc82 = dot2(s0_9, w01_2, acc82)
+                acc83 = dot2(s0_9, w01_3, acc83)
+                acc90 = dot2(s0_10, w01_0, acc90)
+                acc91 = dot2(s0_10, w01_1, acc91)
+                acc92 = dot2(s0_10, w01_2, acc92)
+                acc93 = dot2(s0_10, w01_3, acc93)
+                acc100 = dot2(s0_11, w01_0, acc100)
+                acc101 = dot2(s0_11, w01_1, acc101)
+                acc102 = dot2(s0_11, w01_2, acc102)
+                acc103 = dot2(s0_11, w01_3, acc103)
+                acc110 = dot2(s0_12, w01_0, acc110)
+                acc111 = dot2(s0_12, w01_1, acc111)
+                acc112 = dot2(s0_12, w01_2, acc112)
+                acc113 = dot2(s0_12, w01_3, acc113)
+                acc120 = dot2(s0_13, w01_0, acc120)
+                acc121 = dot2(s0_13, w01_1, acc121)
+                acc122 = dot2(s0_13, w01_2, acc122)
+                acc123 = dot2(s0_13, w01_3, acc123)
+                acc130 = dot2(s0_14, w01_0, acc130)
+                acc131 = dot2(s0_14, w01_1, acc131)
+                acc132 = dot2(s0_14, w01_2, acc132)
+                acc133 = dot2(s0_14, w01_3, acc133)
+                acc140 = dot2(s0_15, w01_0, acc140)
+                acc141 = dot2(s0_15, w01_1, acc141)
+                acc142 = dot2(s0_15, w01_2, acc142)
+                acc143 = dot2(s0_15, w01_3, acc143)
+                acc150 = dot2(s0_16, w01_0, acc150)
+                acc151 = dot2(s0_16, w01_1, acc151)
+                acc152 = dot2(s0_16, w01_2, acc152)
+                acc153 = dot2(s0_16, w01_3, acc153)
+                acc00 = dot2(s0_2, w02_0, acc00)
+                acc01 = dot2(s0_2, w02_1, acc01)
+                acc02 = dot2(s0_2, w02_2, acc02)
+                acc03 = dot2(s0_2, w02_3, acc03)
+                acc10 = dot2(s0_3, w02_0, acc10)
+                acc11 = dot2(s0_3, w02_1, acc11)
+                acc12 = dot2(s0_3, w02_2, acc12)
+                acc13 = dot2(s0_3, w02_3, acc13)
+                acc20 = dot2(s0_4, w02_0, acc20)
+                acc21 = dot2(s0_4, w02_1, acc21)
+                acc22 = dot2(s0_4, w02_2, acc22)
+                acc23 = dot2(s0_4, w02_3, acc23)
+                acc30 = dot2(s0_5, w02_0, acc30)
+                acc31 = dot2(s0_5, w02_1, acc31)
+                acc32 = dot2(s0_5, w02_2, acc32)
+                acc33 = dot2(s0_5, w02_3, acc33)
+                acc40 = dot2(s0_6, w02_0, acc40)
+                acc41 = dot2(s0_6, w02_1, acc41)
+                acc42 = dot2(s0_6, w02_2, acc42)
+                acc43 = dot2(s0_6, w02_3, acc43)
+                acc50 = dot2(s0_7, w02_0, acc50)
+                acc51 = dot2(s0_7, w02_1, acc51)
+                acc52 = dot2(s0_7, w02_2, acc52)
+                acc53 = dot2(s0_7, w02_3, acc53)
+                acc60 = dot2(s0_8, w02_0, acc60)
+                acc61 = dot2(s0_8, w02_1, acc61)
+                acc62 = dot2(s0_8, w02_2, acc62)
+                acc63 = dot2(s0_8, w02_3, acc63)
+                acc70 = dot2(s0_9, w02_0, acc70)
+                acc71 = dot2(s0_9, w02_1, acc71)
+                acc72 = dot2(s0_9, w02_2, acc72)
+                acc73 = dot2(s0_9, w02_3, acc73)
+                acc80 = dot2(s0_10, w02_0, acc80)
+                acc81 = dot2(s0_10, w02_1, acc81)
+                acc82 = dot2(s0_10, w02_2, acc82)
+                acc83 = dot2(s0_10, w02_3, acc83)
+                acc90 = dot2(s0_11, w02_0, acc90)
+                acc91 = dot2(s0_11, w02_1, acc91)
+                acc92 = dot2(s0_11, w02_2, acc92)
+                acc93 = dot2(s0_11, w02_3, acc93)
+                acc100 = dot2(s0_12, w02_0, acc100)
+                acc101 = dot2(s0_12, w02_1, acc101)
+                acc102 = dot2(s0_12, w02_2, acc102)
+                acc103 = dot2(s0_12, w02_3, acc103)
+                acc110 = dot2(s0_13, w02_0, acc110)
+                acc111 = dot2(s0_13, w02_1, acc111)
+                acc112 = dot2(s0_13, w02_2, acc112)
+                acc113 = dot2(s0_13, w02_3, acc113)
+                acc120 = dot2(s0_14, w02_0, acc120)
+                acc121 = dot2(s0_14, w02_1, acc121)
+                acc122 = dot2(s0_14, w02_2, acc122)
+                acc123 = dot2(s0_14, w02_3, acc123)
+                acc130 = dot2(s0_15, w02_0, acc130)
+                acc131 = dot2(s0_15, w02_1, acc131)
+                acc132 = dot2(s0_15, w02_2, acc132)
+                acc133 = dot2(s0_15, w02_3, acc133)
+                acc140 = dot2(s0_16, w02_0, acc140)
+                acc141 = dot2(s0_16, w02_1, acc141)
+                acc142 = dot2(s0_16, w02_2, acc142)
+                acc143 = dot2(s0_16, w02_3, acc143)
+                acc150 = dot2(s0_17, w02_0, acc150)
+                acc151 = dot2(s0_17, w02_1, acc151)
+                acc152 = dot2(s0_17, w02_2, acc152)
+                acc153 = dot2(s0_17, w02_3, acc153)
+                let (s2_0, s2_1, s2_2, s2_3) = ld4(tile, tb + 136)
+                let (s2_4, s2_5, s2_6, s2_7) = ld4(tile, tb + 140)
+                let (s2_8, s2_9, s2_10, s2_11) = ld4(tile, tb + 144)
+                let (s2_12, s2_13, s2_14, s2_15) = ld4(tile, tb + 148)
+                let (s2_16, s2_17, s2_18, s2_19) = ld4(tile, tb + 152)
+                let (w20_0, w20_1, w20_2, w20_3) = ld4(wsh, wb + 192)
+                let (w21_0, w21_1, w21_2, w21_3) = ld4(wsh, wb + 224)
+                let (w22_0, w22_1, w22_2, w22_3) = ld4(wsh, wb + 256)
+                acc00 = dot2(s1_0, w10_0, acc00)
+                acc01 = dot2(s1_0, w10_1, acc01)
+                acc02 = dot2(s1_0, w10_2, acc02)
+                acc03 = dot2(s1_0, w10_3, acc03)
+                acc10 = dot2(s1_1, w10_0, acc10)
+                acc11 = dot2(s1_1, w10_1, acc11)
+                acc12 = dot2(s1_1, w10_2, acc12)
+                acc13 = dot2(s1_1, w10_3, acc13)
+                acc20 = dot2(s1_2, w10_0, acc20)
+                acc21 = dot2(s1_2, w10_1, acc21)
+                acc22 = dot2(s1_2, w10_2, acc22)
+                acc23 = dot2(s1_2, w10_3, acc23)
+                acc30 = dot2(s1_3, w10_0, acc30)
+                acc31 = dot2(s1_3, w10_1, acc31)
+                acc32 = dot2(s1_3, w10_2, acc32)
+                acc33 = dot2(s1_3, w10_3, acc33)
+                acc40 = dot2(s1_4, w10_0, acc40)
+                acc41 = dot2(s1_4, w10_1, acc41)
+                acc42 = dot2(s1_4, w10_2, acc42)
+                acc43 = dot2(s1_4, w10_3, acc43)
+                acc50 = dot2(s1_5, w10_0, acc50)
+                acc51 = dot2(s1_5, w10_1, acc51)
+                acc52 = dot2(s1_5, w10_2, acc52)
+                acc53 = dot2(s1_5, w10_3, acc53)
+                acc60 = dot2(s1_6, w10_0, acc60)
+                acc61 = dot2(s1_6, w10_1, acc61)
+                acc62 = dot2(s1_6, w10_2, acc62)
+                acc63 = dot2(s1_6, w10_3, acc63)
+                acc70 = dot2(s1_7, w10_0, acc70)
+                acc71 = dot2(s1_7, w10_1, acc71)
+                acc72 = dot2(s1_7, w10_2, acc72)
+                acc73 = dot2(s1_7, w10_3, acc73)
+                acc80 = dot2(s1_8, w10_0, acc80)
+                acc81 = dot2(s1_8, w10_1, acc81)
+                acc82 = dot2(s1_8, w10_2, acc82)
+                acc83 = dot2(s1_8, w10_3, acc83)
+                acc90 = dot2(s1_9, w10_0, acc90)
+                acc91 = dot2(s1_9, w10_1, acc91)
+                acc92 = dot2(s1_9, w10_2, acc92)
+                acc93 = dot2(s1_9, w10_3, acc93)
+                acc100 = dot2(s1_10, w10_0, acc100)
+                acc101 = dot2(s1_10, w10_1, acc101)
+                acc102 = dot2(s1_10, w10_2, acc102)
+                acc103 = dot2(s1_10, w10_3, acc103)
+                acc110 = dot2(s1_11, w10_0, acc110)
+                acc111 = dot2(s1_11, w10_1, acc111)
+                acc112 = dot2(s1_11, w10_2, acc112)
+                acc113 = dot2(s1_11, w10_3, acc113)
+                acc120 = dot2(s1_12, w10_0, acc120)
+                acc121 = dot2(s1_12, w10_1, acc121)
+                acc122 = dot2(s1_12, w10_2, acc122)
+                acc123 = dot2(s1_12, w10_3, acc123)
+                acc130 = dot2(s1_13, w10_0, acc130)
+                acc131 = dot2(s1_13, w10_1, acc131)
+                acc132 = dot2(s1_13, w10_2, acc132)
+                acc133 = dot2(s1_13, w10_3, acc133)
+                acc140 = dot2(s1_14, w10_0, acc140)
+                acc141 = dot2(s1_14, w10_1, acc141)
+                acc142 = dot2(s1_14, w10_2, acc142)
+                acc143 = dot2(s1_14, w10_3, acc143)
+                acc150 = dot2(s1_15, w10_0, acc150)
+                acc151 = dot2(s1_15, w10_1, acc151)
+                acc152 = dot2(s1_15, w10_2, acc152)
+                acc153 = dot2(s1_15, w10_3, acc153)
+                acc00 = dot2(s1_1, w11_0, acc00)
+                acc01 = dot2(s1_1, w11_1, acc01)
+                acc02 = dot2(s1_1, w11_2, acc02)
+                acc03 = dot2(s1_1, w11_3, acc03)
+                acc10 = dot2(s1_2, w11_0, acc10)
+                acc11 = dot2(s1_2, w11_1, acc11)
+                acc12 = dot2(s1_2, w11_2, acc12)
+                acc13 = dot2(s1_2, w11_3, acc13)
+                acc20 = dot2(s1_3, w11_0, acc20)
+                acc21 = dot2(s1_3, w11_1, acc21)
+                acc22 = dot2(s1_3, w11_2, acc22)
+                acc23 = dot2(s1_3, w11_3, acc23)
+                acc30 = dot2(s1_4, w11_0, acc30)
+                acc31 = dot2(s1_4, w11_1, acc31)
+                acc32 = dot2(s1_4, w11_2, acc32)
+                acc33 = dot2(s1_4, w11_3, acc33)
+                acc40 = dot2(s1_5, w11_0, acc40)
+                acc41 = dot2(s1_5, w11_1, acc41)
+                acc42 = dot2(s1_5, w11_2, acc42)
+                acc43 = dot2(s1_5, w11_3, acc43)
+                acc50 = dot2(s1_6, w11_0, acc50)
+                acc51 = dot2(s1_6, w11_1, acc51)
+                acc52 = dot2(s1_6, w11_2, acc52)
+                acc53 = dot2(s1_6, w11_3, acc53)
+                acc60 = dot2(s1_7, w11_0, acc60)
+                acc61 = dot2(s1_7, w11_1, acc61)
+                acc62 = dot2(s1_7, w11_2, acc62)
+                acc63 = dot2(s1_7, w11_3, acc63)
+                acc70 = dot2(s1_8, w11_0, acc70)
+                acc71 = dot2(s1_8, w11_1, acc71)
+                acc72 = dot2(s1_8, w11_2, acc72)
+                acc73 = dot2(s1_8, w11_3, acc73)
+                acc80 = dot2(s1_9, w11_0, acc80)
+                acc81 = dot2(s1_9, w11_1, acc81)
+                acc82 = dot2(s1_9, w11_2, acc82)
+                acc83 = dot2(s1_9, w11_3, acc83)
+                acc90 = dot2(s1_10, w11_0, acc90)
+                acc91 = dot2(s1_10, w11_1, acc91)
+                acc92 = dot2(s1_10, w11_2, acc92)
+                acc93 = dot2(s1_10, w11_3, acc93)
+                acc100 = dot2(s1_11, w11_0, acc100)
+                acc101 = dot2(s1_11, w11_1, acc101)
+                acc102 = dot2(s1_11, w11_2, acc102)
+                acc103 = dot2(s1_11, w11_3, acc103)
+                acc110 = dot2(s1_12, w11_0, acc110)
+                acc111 = dot2(s1_12, w11_1, acc111)
+                acc112 = dot2(s1_12, w11_2, acc112)
+                acc113 = dot2(s1_12, w11_3, acc113)
+                acc120 = dot2(s1_13, w11_0, acc120)
+                acc121 = dot2(s1_13, w11_1, acc121)
+                acc122 = dot2(s1_13, w11_2, acc122)
+                acc123 = dot2(s1_13, w11_3, acc123)
+                acc130 = dot2(s1_14, w11_0, acc130)
+                acc131 = dot2(s1_14, w11_1, acc131)
+                acc132 = dot2(s1_14, w11_2, acc132)
+                acc133 = dot2(s1_14, w11_3, acc133)
+                acc140 = dot2(s1_15, w11_0, acc140)
+                acc141 = dot2(s1_15, w11_1, acc141)
+                acc142 = dot2(s1_15, w11_2, acc142)
+                acc143 = dot2(s1_15, w11_3, acc143)
+                acc150 = dot2(s1_16, w11_0, acc150)
+                acc151 = dot2(s1_16, w11_1, acc151)
+                acc152 = dot2(s1_16, w11_2, acc152)
+                acc153 = dot2(s1_16, w11_3, acc153)
+                acc00 = dot2(s1_2, w12_0, acc00)
+                acc01 = dot2(s1_2, w12_1, acc01)
+                acc02 = dot2(s1_2, w12_2, acc02)
+                acc03 = dot2(s1_2, w12_3, acc03)
+                acc10 = dot2(s1_3, w12_0, acc10)
+                acc11 = dot2(s1_3, w12_1, acc11)
+                acc12 = dot2(s1_3, w12_2, acc12)
+                acc13 = dot2(s1_3, w12_3, acc13)
+                acc20 = dot2(s1_4, w12_0, acc20)
+                acc21 = dot2(s1_4, w12_1, acc21)
+                acc22 = dot2(s1_4, w12_2, acc22)
+                acc23 = dot2(s1_4, w12_3, acc23)
+                acc30 = dot2(s1_5, w12_0, acc30)
+                acc31 = dot2(s1_5, w12_1, acc31)
+                acc32 = dot2(s1_5, w12_2, acc32)
+                acc33 = dot2(s1_5, w12_3, acc33)
+                acc40 = dot2(s1_6, w12_0, acc40)
+                acc41 = dot2(s1_6, w12_1, acc41)
+                acc42 = dot2(s1_6, w12_2, acc42)
+                acc43 = dot2(s1_6, w12_3, acc43)
+                acc50 = dot2(s1_7, w12_0, acc50)
+                acc51 = dot2(s1_7, w12_1, acc51)
+                acc52 = dot2(s1_7, w12_2, acc52)
+                acc53 = dot2(s1_7, w12_3, acc53)
+                acc60 = dot2(s1_8, w12_0, acc60)
+                acc61 = dot2(s1_8, w12_1, acc61)
+                acc62 = dot2(s1_8, w12_2, acc62)
+                acc63 = dot2(s1_8, w12_3, acc63)
+                acc70 = dot2(s1_9, w12_0, acc70)
+                acc71 = dot2(s1_9, w12_1, acc71)
+                acc72 = dot2(s1_9, w12_2, acc72)
+                acc73 = dot2(s1_9, w12_3, acc73)
+                acc80 = dot2(s1_10, w12_0, acc80)
+                acc81 = dot2(s1_10, w12_1, acc81)
+                acc82 = dot2(s1_10, w12_2, acc82)
+                acc83 = dot2(s1_10, w12_3, acc83)
+                acc90 = dot2(s1_11, w12_0, acc90)
+                acc91 = dot2(s1_11, w12_1, acc91)
+                acc92 = dot2(s1_11, w12_2, acc92)
+                acc93 = dot2(s1_11, w12_3, acc93)
+                acc100 = dot2(s1_12, w12_0, acc100)
+                acc101 = dot2(s1_12, w12_1, acc101)
+                acc102 = dot2(s1_12, w12_2, acc102)
+                acc103 = dot2(s1_12, w12_3, acc103)
+                acc110 = dot2(s1_13, w12_0, acc110)
+                acc111 = dot2(s1_13, w12_1, acc111)
+                acc112 = dot2(s1_13, w12_2, acc112)
+                acc113 = dot2(s1_13, w12_3, acc113)
+                acc120 = dot2(s1_14, w12_0, acc120)
+                acc121 = dot2(s1_14, w12_1, acc121)
+                acc122 = dot2(s1_14, w12_2, acc122)
+                acc123 = dot2(s1_14, w12_3, acc123)
+                acc130 = dot2(s1_15, w12_0, acc130)
+                acc131 = dot2(s1_15, w12_1, acc131)
+                acc132 = dot2(s1_15, w12_2, acc132)
+                acc133 = dot2(s1_15, w12_3, acc133)
+                acc140 = dot2(s1_16, w12_0, acc140)
+                acc141 = dot2(s1_16, w12_1, acc141)
+                acc142 = dot2(s1_16, w12_2, acc142)
+                acc143 = dot2(s1_16, w12_3, acc143)
+                acc150 = dot2(s1_17, w12_0, acc150)
+                acc151 = dot2(s1_17, w12_1, acc151)
+                acc152 = dot2(s1_17, w12_2, acc152)
+                acc153 = dot2(s1_17, w12_3, acc153)
+                acc00 = dot2(s2_0, w20_0, acc00)
+                acc01 = dot2(s2_0, w20_1, acc01)
+                acc02 = dot2(s2_0, w20_2, acc02)
+                acc03 = dot2(s2_0, w20_3, acc03)
+                acc10 = dot2(s2_1, w20_0, acc10)
+                acc11 = dot2(s2_1, w20_1, acc11)
+                acc12 = dot2(s2_1, w20_2, acc12)
+                acc13 = dot2(s2_1, w20_3, acc13)
+                acc20 = dot2(s2_2, w20_0, acc20)
+                acc21 = dot2(s2_2, w20_1, acc21)
+                acc22 = dot2(s2_2, w20_2, acc22)
+                acc23 = dot2(s2_2, w20_3, acc23)
+                acc30 = dot2(s2_3, w20_0, acc30)
+                acc31 = dot2(s2_3, w20_1, acc31)
+                acc32 = dot2(s2_3, w20_2, acc32)
+                acc33 = dot2(s2_3, w20_3, acc33)
+                acc40 = dot2(s2_4, w20_0, acc40)
+                acc41 = dot2(s2_4, w20_1, acc41)
+                acc42 = dot2(s2_4, w20_2, acc42)
+                acc43 = dot2(s2_4, w20_3, acc43)
+                acc50 = dot2(s2_5, w20_0, acc50)
+                acc51 = dot2(s2_5, w20_1, acc51)
+                acc52 = dot2(s2_5, w20_2, acc52)
+                acc53 = dot2(s2_5, w20_3, acc53)
+                acc60 = dot2(s2_6, w20_0, acc60)
+                acc61 = dot2(s2_6, w20_1, acc61)
+                acc62 = dot2(s2_6, w20_2, acc62)
+                acc63 = dot2(s2_6, w20_3, acc63)
+                acc70 = dot2(s2_7, w20_0, acc70)
+                acc71 = dot2(s2_7, w20_1, acc71)
+                acc72 = dot2(s2_7, w20_2, acc72)
+                acc73 = dot2(s2_7, w20_3, acc73)
+                acc80 = dot2(s2_8, w20_0, acc80)
+                acc81 = dot2(s2_8, w20_1, acc81)
+                acc82 = dot2(s2_8, w20_2, acc82)
+                acc83 = dot2(s2_8, w20_3, acc83)
+                acc90 = dot2(s2_9, w20_0, acc90)
+                acc91 = dot2(s2_9, w20_1, acc91)
+                acc92 = dot2(s2_9, w20_2, acc92)
+                acc93 = dot2(s2_9, w20_3, acc93)
+                acc100 = dot2(s2_10, w20_0, acc100)
+                acc101 = dot2(s2_10, w20_1, acc101)
+                acc102 = dot2(s2_10, w20_2, acc102)
+                acc103 = dot2(s2_10, w20_3, acc103)
+                acc110 = dot2(s2_11, w20_0, acc110)
+                acc111 = dot2(s2_11, w20_1, acc111)
+                acc112 = dot2(s2_11, w20_2, acc112)
+                acc113 = dot2(s2_11, w20_3, acc113)
+                acc120 = dot2(s2_12, w20_0, acc120)
+                acc121 = dot2(s2_12, w20_1, acc121)
+                acc122 = dot2(s2_12, w20_2, acc122)
+                acc123 = dot2(s2_12, w20_3, acc123)
+                acc130 = dot2(s2_13, w20_0, acc130)
+                acc131 = dot2(s2_13, w20_1, acc131)
+                acc132 = dot2(s2_13, w20_2, acc132)
+                acc133 = dot2(s2_13, w20_3, acc133)
+                acc140 = dot2(s2_14, w20_0, acc140)
+                acc141 = dot2(s2_14, w20_1, acc141)
+                acc142 = dot2(s2_14, w20_2, acc142)
+                acc143 = dot2(s2_14, w20_3, acc143)
+                acc150 = dot2(s2_15, w20_0, acc150)
+                acc151 = dot2(s2_15, w20_1, acc151)
+                acc152 = dot2(s2_15, w20_2, acc152)
+                acc153 = dot2(s2_15, w20_3, acc153)
+                acc00 = dot2(s2_1, w21_0, acc00)
+                acc01 = dot2(s2_1, w21_1, acc01)
+                acc02 = dot2(s2_1, w21_2, acc02)
+                acc03 = dot2(s2_1, w21_3, acc03)
+                acc10 = dot2(s2_2, w21_0, acc10)
+                acc11 = dot2(s2_2, w21_1, acc11)
+                acc12 = dot2(s2_2, w21_2, acc12)
+                acc13 = dot2(s2_2, w21_3, acc13)
+                acc20 = dot2(s2_3, w21_0, acc20)
+                acc21 = dot2(s2_3, w21_1, acc21)
+                acc22 = dot2(s2_3, w21_2, acc22)
+                acc23 = dot2(s2_3, w21_3, acc23)
+                acc30 = dot2(s2_4, w21_0, acc30)
+                acc31 = dot2(s2_4, w21_1, acc31)
+                acc32 = dot2(s2_4, w21_2, acc32)
+                acc33 = dot2(s2_4, w21_3, acc33)
+                acc40 = dot2(s2_5, w21_0, acc40)
+                acc41 = dot2(s2_5, w21_1, acc41)
+                acc42 = dot2(s2_5, w21_2, acc42)
+                acc43 = dot2(s2_5, w21_3, acc43)
+                acc50 = dot2(s2_6, w21_0, acc50)
+                acc51 = dot2(s2_6, w21_1, acc51)
+                acc52 = dot2(s2_6, w21_2, acc52)
+                acc53 = dot2(s2_6, w21_3, acc53)
+                acc60 = dot2(s2_7, w21_0, acc60)
+                acc61 = dot2(s2_7, w21_1, acc61)
+                acc62 = dot2(s2_7, w21_2, acc62)
+                acc63 = dot2(s2_7, w21_3, acc63)
+                acc70 = dot2(s2_8, w21_0, acc70)
+                acc71 = dot2(s2_8, w21_1, acc71)
+                acc72 = dot2(s2_8, w21_2, acc72)
+                acc73 = dot2(s2_8, w21_3, acc73)
+                acc80 = dot2(s2_9, w21_0, acc80)
+                acc81 = dot2(s2_9, w21_1, acc81)
+                acc82 = dot2(s2_9, w21_2, acc82)
+                acc83 = dot2(s2_9, w21_3, acc83)
+                acc90 = dot2(s2_10, w21_0, acc90)
+                acc91 = dot2(s2_10, w21_1, acc91)
+                acc92 = dot2(s2_10, w21_2, acc92)
+                acc93 = dot2(s2_10, w21_3, acc93)
+                acc100 = dot2(s2_11, w21_0, acc100)
+                acc101 = dot2(s2_11, w21_1, acc101)
+                acc102 = dot2(s2_11, w21_2, acc102)
+                acc103 = dot2(s2_11, w21_3, acc103)
+                acc110 = dot2(s2_12, w21_0, acc110)
+                acc111 = dot2(s2_12, w21_1, acc111)
+                acc112 = dot2(s2_12, w21_2, acc112)
+                acc113 = dot2(s2_12, w21_3, acc113)
+                acc120 = dot2(s2_13, w21_0, acc120)
+                acc121 = dot2(s2_13, w21_1, acc121)
+                acc122 = dot2(s2_13, w21_2, acc122)
+                acc123 = dot2(s2_13, w21_3, acc123)
+                acc130 = dot2(s2_14, w21_0, acc130)
+                acc131 = dot2(s2_14, w21_1, acc131)
+                acc132 = dot2(s2_14, w21_2, acc132)
+                acc133 = dot2(s2_14, w21_3, acc133)
+                acc140 = dot2(s2_15, w21_0, acc140)
+                acc141 = dot2(s2_15, w21_1, acc141)
+                acc142 = dot2(s2_15, w21_2, acc142)
+                acc143 = dot2(s2_15, w21_3, acc143)
+                acc150 = dot2(s2_16, w21_0, acc150)
+                acc151 = dot2(s2_16, w21_1, acc151)
+                acc152 = dot2(s2_16, w21_2, acc152)
+                acc153 = dot2(s2_16, w21_3, acc153)
+                acc00 = dot2(s2_2, w22_0, acc00)
+                acc01 = dot2(s2_2, w22_1, acc01)
+                acc02 = dot2(s2_2, w22_2, acc02)
+                acc03 = dot2(s2_2, w22_3, acc03)
+                acc10 = dot2(s2_3, w22_0, acc10)
+                acc11 = dot2(s2_3, w22_1, acc11)
+                acc12 = dot2(s2_3, w22_2, acc12)
+                acc13 = dot2(s2_3, w22_3, acc13)
+                acc20 = dot2(s2_4, w22_0, acc20)
+                acc21 = dot2(s2_4, w22_1, acc21)
+                acc22 = dot2(s2_4, w22_2, acc22)
+                acc23 = dot2(s2_4, w22_3, acc23)
+                acc30 = dot2(s2_5, w22_0, acc30)
+                acc31 = dot2(s2_5, w22_1, acc31)
+                acc32 = dot2(s2_5, w22_2, acc32)
+                acc33 = dot2(s2_5, w22_3, acc33)
+                acc40 = dot2(s2_6, w22_0, acc40)
+                acc41 = dot2(s2_6, w22_1, acc41)
+                acc42 = dot2(s2_6, w22_2, acc42)
+                acc43 = dot2(s2_6, w22_3, acc43)
+                acc50 = dot2(s2_7, w22_0, acc50)
+                acc51 = dot2(s2_7, w22_1, acc51)
+                acc52 = dot2(s2_7, w22_2, acc52)
+                acc53 = dot2(s2_7, w22_3, acc53)
+                acc60 = dot2(s2_8, w22_0, acc60)
+                acc61 = dot2(s2_8, w22_1, acc61)
+                acc62 = dot2(s2_8, w22_2, acc62)
+                acc63 = dot2(s2_8, w22_3, acc63)
+                acc70 = dot2(s2_9, w22_0, acc70)
+                acc71 = dot2(s2_9, w22_1, acc71)
+                acc72 = dot2(s2_9, w22_2, acc72)
+                acc73 = dot2(s2_9, w22_3, acc73)
+                acc80 = dot2(s2_10, w22_0, acc80)
+                acc81 = dot2(s2_10, w22_1, acc81)
+                acc82 = dot2(s2_10, w22_2, acc82)
+                acc83 = dot2(s2_10, w22_3, acc83)
+                acc90 = dot2(s2_11, w22_0, acc90)
+                acc91 = dot2(s2_11, w22_1, acc91)
+                acc92 = dot2(s2_11, w22_2, acc92)
+                acc93 = dot2(s2_11, w22_3, acc93)
+                acc100 = dot2(s2_12, w22_0, acc100)
+                acc101 = dot2(s2_12, w22_1, acc101)
+                acc102 = dot2(s2_12, w22_2, acc102)
+                acc103 = dot2(s2_12, w22_3, acc103)
+                acc110 = dot2(s2_13, w22_0, acc110)
+                acc111 = dot2(s2_13, w22_1, acc111)
+                acc112 = dot2(s2_13, w22_2, acc112)
+                acc113 = dot2(s2_13, w22_3, acc113)
+                acc120 = dot2(s2_14, w22_0, acc120)
+                acc121 = dot2(s2_14, w22_1, acc121)
+                acc122 = dot2(s2_14, w22_2, acc122)
+                acc123 = dot2(s2_14, w22_3, acc123)
+                acc130 = dot2(s2_15, w22_0, acc130)
+                acc131 = dot2(s2_15, w22_1, acc131)
+                acc132 = dot2(s2_15, w22_2, acc132)
+                acc133 = dot2(s2_15, w22_3, acc133)
+                acc140 = dot2(s2_16, w22_0, acc140)
+                acc141 = dot2(s2_16, w22_1, acc141)
+                acc142 = dot2(s2_16, w22_2, acc142)
+                acc143 = dot2(s2_16, w22_3, acc143)
+                acc150 = dot2(s2_17, w22_0, acc150)
+                acc151 = dot2(s2_17, w22_1, acc151)
+                acc152 = dot2(s2_17, w22_2, acc152)
+                acc153 = dot2(s2_17, w22_3, acc153)
+                tb = tb + 408
+                wb = wb + 288
+        barrier()
+
+    if valid:
+        if act != 0:
+            acc00 = max(acc00, acc00 * 0.2)
+            acc01 = max(acc01, acc01 * 0.2)
+            acc02 = max(acc02, acc02 * 0.2)
+            acc03 = max(acc03, acc03 * 0.2)
+            acc10 = max(acc10, acc10 * 0.2)
+            acc11 = max(acc11, acc11 * 0.2)
+            acc12 = max(acc12, acc12 * 0.2)
+            acc13 = max(acc13, acc13 * 0.2)
+            acc20 = max(acc20, acc20 * 0.2)
+            acc21 = max(acc21, acc21 * 0.2)
+            acc22 = max(acc22, acc22 * 0.2)
+            acc23 = max(acc23, acc23 * 0.2)
+            acc30 = max(acc30, acc30 * 0.2)
+            acc31 = max(acc31, acc31 * 0.2)
+            acc32 = max(acc32, acc32 * 0.2)
+            acc33 = max(acc33, acc33 * 0.2)
+            acc40 = max(acc40, acc40 * 0.2)
+            acc41 = max(acc41, acc41 * 0.2)
+            acc42 = max(acc42, acc42 * 0.2)
+            acc43 = max(acc43, acc43 * 0.2)
+            acc50 = max(acc50, acc50 * 0.2)
+            acc51 = max(acc51, acc51 * 0.2)
+            acc52 = max(acc52, acc52 * 0.2)
+            acc53 = max(acc53, acc53 * 0.2)
+            acc60 = max(acc60, acc60 * 0.2)
+            acc61 = max(acc61, acc61 * 0.2)
+            acc62 = max(acc62, acc62 * 0.2)
+            acc63 = max(acc63, acc63 * 0.2)
+            acc70 = max(acc70, acc70 * 0.2)
+            acc71 = max(acc71, acc71 * 0.2)
+            acc72 = max(acc72, acc72 * 0.2)
+            acc73 = max(acc73, acc73 * 0.2)
+            acc80 = max(acc80, acc80 * 0.2)
+            acc81 = max(acc81, acc81 * 0.2)
+            acc82 = max(acc82, acc82 * 0.2)
+            acc83 = max(acc83, acc83 * 0.2)
+            acc90 = max(acc90, acc90 * 0.2)
+            acc91 = max(acc91, acc91 * 0.2)
+            acc92 = max(acc92, acc92 * 0.2)
+            acc93 = max(acc93, acc93 * 0.2)
+            acc100 = max(acc100, acc100 * 0.2)
+            acc101 = max(acc101, acc101 * 0.2)
+            acc102 = max(acc102, acc102 * 0.2)
+            acc103 = max(acc103, acc103 * 0.2)
+            acc110 = max(acc110, acc110 * 0.2)
+            acc111 = max(acc111, acc111 * 0.2)
+            acc112 = max(acc112, acc112 * 0.2)
+            acc113 = max(acc113, acc113 * 0.2)
+            acc120 = max(acc120, acc120 * 0.2)
+            acc121 = max(acc121, acc121 * 0.2)
+            acc122 = max(acc122, acc122 * 0.2)
+            acc123 = max(acc123, acc123 * 0.2)
+            acc130 = max(acc130, acc130 * 0.2)
+            acc131 = max(acc131, acc131 * 0.2)
+            acc132 = max(acc132, acc132 * 0.2)
+            acc133 = max(acc133, acc133 * 0.2)
+            acc140 = max(acc140, acc140 * 0.2)
+            acc141 = max(acc141, acc141 * 0.2)
+            acc142 = max(acc142, acc142 * 0.2)
+            acc143 = max(acc143, acc143 * 0.2)
+            acc150 = max(acc150, acc150 * 0.2)
+            acc151 = max(acc151, acc151 * 0.2)
+            acc152 = max(acc152, acc152 * 0.2)
+            acc153 = max(acc153, acc153 * 0.2)
+        if ox + 0 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 0)] = acc00
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 0)] = acc01
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 0)] = acc02
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 0)] = acc03
+        if ox + 1 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 1)] = acc10
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 1)] = acc11
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 1)] = acc12
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 1)] = acc13
+        if ox + 2 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 2)] = acc20
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 2)] = acc21
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 2)] = acc22
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 2)] = acc23
+        if ox + 3 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 3)] = acc30
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 3)] = acc31
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 3)] = acc32
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 3)] = acc33
+        if ox + 4 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 4)] = acc40
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 4)] = acc41
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 4)] = acc42
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 4)] = acc43
+        if ox + 5 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 5)] = acc50
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 5)] = acc51
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 5)] = acc52
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 5)] = acc53
+        if ox + 6 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 6)] = acc60
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 6)] = acc61
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 6)] = acc62
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 6)] = acc63
+        if ox + 7 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 7)] = acc70
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 7)] = acc71
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 7)] = acc72
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 7)] = acc73
+        if ox + 8 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 8)] = acc80
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 8)] = acc81
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 8)] = acc82
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 8)] = acc83
+        if ox + 9 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 9)] = acc90
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 9)] = acc91
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 9)] = acc92
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 9)] = acc93
+        if ox + 10 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 10)] = acc100
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 10)] = acc101
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 10)] = acc102
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 10)] = acc103
+        if ox + 11 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 11)] = acc110
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 11)] = acc111
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 11)] = acc112
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 11)] = acc113
+        if ox + 12 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 12)] = acc120
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 12)] = acc121
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 12)] = acc122
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 12)] = acc123
+        if ox + 13 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 13)] = acc130
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 13)] = acc131
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 13)] = acc132
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 13)] = acc133
+        if ox + 14 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 14)] = acc140
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 14)] = acc141
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 14)] = acc142
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 14)] = acc143
+        if ox + 15 < width:
+            if co + 0 < cout:
+                out[((co + 0) * height + oy) * width + (ox + 15)] = acc150
+            if co + 1 < cout:
+                out[((co + 1) * height + oy) * width + (ox + 15)] = acc151
+            if co + 2 < cout:
+                out[((co + 2) * height + oy) * width + (ox + 15)] = acc152
+            if co + 3 < cout:
+                out[((co + 3) * height + oy) * width + (ox + 15)] = acc153

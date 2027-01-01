@@ -1,0 +1,21 @@
+# Rust build output
+/target/
+
+# runtime caches / temp assembly
+/data/ghis_cache/
+/tmp/
+
+# compiler cache files
+*.hsaco
+*.o
+*.s
+!*.Ghisprog
+
+# OS junk
+Thumbs.db
+.DS_Store
+
+# third-party binaries / weights: distributed with the installer
+/native/
+/tools/ghis/
+/models/
