@@ -6,7 +6,7 @@
 
 ```
   foo.Ghisprog
-      │  词法 / 语法 / 类型检查（src/ghis.rs，纯 Rust）
+      │  词法 / 语法 / 类型检查（src/lang/ + src/compile/，纯 Rust）
       ▼
   AMDGPU 汇编 + kernel descriptor + 元数据
       │  tools/ghis/llvm-mc.exe -triple=amdgcn-amd-amdhsa -mcpu=gfx1031
@@ -44,9 +44,13 @@
 
 | 路径 | 作用 |
 |---|---|
-| `src/ghis.rs` | 语言编译器 + 运行时：词法/语法/类型检查、AMDGPU 代码生成、HIP 动态加载、GPU 缓冲池 |
-| `src/bin/ghisc.rs` | 命令行工具：`build` / `info` / `selftest` / `bench` / `rrcheck` |
-| `src/bin/ghis_rrdb.rs` | 用 GHiSDTMP 内核实现的 RealESRGAN RRDBNet（worker 可切换后端） |
+| `src/lib.rs` | 库 `ghisdtmp` 的 crate 根：分层模块（`lang` / `compile` / `runtime` / `host` / `kernel`）与门面 re-export |
+| `src/lang/` | L1 语言前端：`lexer.rs` 词法、`ast.rs` 语法树、`parser.rs` 语法（纯函数） |
+| `src/compile/` | L2 编译器：`codegen.rs` AMDGPU(gfx1031) 代码生成、`driver.rs` 编译驱动与 `.hsaco` 缓存 |
+| `src/runtime/` | L3 HIP 运行时：`hip.rs` 设备/流/发射/Graph、`buffer.rs` 显存缓冲、`program.rs` 内核模块 |
+| `src/kernel.rs` / `src/host.rs` | L0：`KernelInfo` 契约；工作区定位 `find_root` / `find_tools` |
+| `src/rrdb.rs` | 应用后端：用 GHiSDTMP 内核实现的 RealESRGAN RRDBNet（`GhisNet`） |
+| `src/bin/ghisc.rs` | 命令行工具：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
 | `kernels/*.Ghisprog` | 内核源码（`vector_add`、`scale_add`、`lrelu`、`upsample2x`、`conv3x3` 等） |
 | `tools/ghis/llvm-mc.exe` | ROCm LLVM 汇编器（AMDGPU 后端） |
 | `tools/ghis/ld.lld.exe` | ROCm LLD 链接器（生成 HSA `.hsaco`） |
@@ -117,20 +121,20 @@ v_mul_lo_u32 v10, v10, 64
 
 ### 2.3 在 Rust 宿主里调用
 
-最简单的做法是照 `src/bin/ghis_rrdb.rs` 或 `src/bin/ghisc.rs` 的写法：
+最简单的做法是照 `src/rrdb.rs` 或 `src/bin/ghisc.rs` 的写法（`ghisdtmp` 库按层导出）：
 
 ```rust
-#[path = "../ghis.rs"]
-mod ghis;
-use ghis::{Arg, Gpu, GpuProgram};
+use ghisdtmp::compile::build_cached;
+use ghisdtmp::host::{find_root, find_tools};
+use ghisdtmp::runtime::{gpu, Arg, Gpu};
 
 fn run() -> Result<(), String> {
-    let root = ghis::find_root();
-    let tools = ghis::find_tools(&root).ok_or("缺少 tools/ghis 工具")?;
-    let gpu = ghis::gpu(&root)?;                      // 初始化 HIP + 最高优先级流
+    let root = find_root();
+    let tools = find_tools(&root).ok_or("缺少 tools/ghis 工具")?;
+    let gpu = gpu(&root)?;                            // 初始化 HIP + 最高优先级流
 
     let src = std::fs::read_to_string("kernels/saxpy.Ghisprog").map_err(|e| e.to_string())?;
-    let (hsaco_path, infos) = ghis::build_cached(
+    let (hsaco_path, infos) = build_cached(
         &src, &tools,
         &root.join("tmp").join("ghis"),
         &root.join("data").join("ghis_cache"),
@@ -491,7 +495,9 @@ let (x, y) = ld2(wsh, base)              # ds_read_b64：一次读 2 个
 
 ## 5. Rust 宿主 API
 
-全部在 `src/ghis.rs` 中（主机侧可以 `#[path = "../ghis.rs"] mod ghis;` 引入，也可以作为模块编入项目）。
+全部由 `ghisdtmp` 库导出（`src/lib.rs` 声明，按层组织：`ghisdtmp::lang` 前端、`ghisdtmp::compile` 编译、
+`ghisdtmp::runtime` 运行时、`ghisdtmp::host` 路径、`ghisdtmp::kernel` 的 `KernelInfo` 契约；
+详见 `docs/GHiSDTMP-分层架构.md`）。宿主把 `src/` 作为库依赖引入后 `use ghisdtmp::…`。
 
 ### 5.1 路径与工具
 
@@ -591,7 +597,7 @@ pub enum Arg<'a> {
 
 ### 5.4 最小完整例子
 
-见 [§2.3](#23-在-rust-宿主里调用)；也可直接看 `src/bin/ghis_rrdb.rs`（完整推理网络）与 `src/bin/ghisc.rs`（`selftest` / `bench` / `rrcheck`）。
+见 [§2.3](#23-在-rust-宿主里调用)；也可直接看 `src/rrdb.rs`（完整推理网络）与 `src/bin/ghisc.rs`（`selftest` / `bench` / `rrcheck`）。
 
 ---
 
@@ -634,9 +640,9 @@ GHiSDTMP selftest: ALL PASS
 `upscaler-worker` 的超分推理后端**只有 GHiSDTMP 一个**（wgpu / Vulkan 后备实现与
 `UPSCALER_RRDB_BACKEND` 环境变量已在 2026-12 移除，`Cargo.toml` 也不再依赖 wgpu）：
 
-- 网络与层实现：[ghis_rrdb.rs](<../src/bin/ghis_rrdb.rs>)（`GhisNet`），全部层都是 `kernels/*.Ghisprog` 内核。
-- 权重读取：[pth.rs](<../src/bin/pth.rs>)（zip + pickle，纯 Rust）。
-- 执行：`src/ghis.rs` 把内核编译成 AMDGPU（gfx1031）`.hsaco`，通过 `native/hip/amdhip64_7.dll`
+- 网络与层实现：[rrdb.rs](<../src/rrdb.rs>)（`GhisNet`），全部层都是 `kernels/*.Ghisprog` 内核。
+- 权重读取：[pth.rs](<../src/pth.rs>)（zip + pickle，纯 Rust）。
+- 执行：`src/compile/`（codegen + driver）把内核编译成 AMDGPU（gfx1031）`.hsaco`，通过 `native/hip/amdhip64_7.dll`
   加载到最高优先级 HIP 流（priority = -1）上运行。
 
 ```bat
@@ -833,7 +839,7 @@ fn conv3x3_1(
 
 ## 13. 本地 LLM 推理：ghisllm
 
-`src/bin/llm.rs` 是纯 Rust 的 GGUF（Qwen3 家族）推理引擎：权重一次打包进入 **显存**（`hipMalloc` 的 `wbuf`），
+`src/bin/llm.rs` 是纯 Rust 的 GGUF（Qwen3 家族）推理引擎（`ModelSpec` 抽象元数据与张量映射）：权重一次打包进入 **显存**（`hipMalloc` 的 `wbuf`），
 前向全部由 `kernels/llm/*.Ghisprog`（由 `tools/gen_llm_kernels.py` 生成）在 GPU 上完成，CPU 只做加载与采样，
 不含 Python / libtorch / llama.cpp 运行时。
 
@@ -912,11 +918,12 @@ ghisgemm <kernel.Ghisprog> [--m 4096] [--n 4096] [--k 4096] [--check 1] [--rep 5
 - `kernels/gemm/hgemm_f16_*.Ghisprog`：native f16 输入（u32 f16x2 打包）的 HGEMM，用 `dot2` 累加（`--f16in 1`）。
 - `kernels/gemm/hgemm_*.Ghisprog`：fp16 打包权重（`dot2` 累加），分块尺寸多档，带线程 tile 参数。
 - 驱动会与 f64 参考逐元素比较（打印 `worst abs diff`），并报告每次调用耗时与 TFLOP/s。
-- 实测（4096³）：**SGEMM 9.64 TFLOP/s**（`sgemm_128x128x16_t16x8_v4`），
-  **HGEMM native f16 18.57 TFLOP/s**（`hgemm_f16_128x128x32_t16x8 --f16in 1`）；
-  距 FP32 = 12 TFLOP/s / FP16 = 25 TFLOP/s 目标仍差约 20–25%，属于后续优化项。
+- 实测（4096³）：**SGEMM 10.76 TFLOP/s**（`sgemm_128x128x16_t16x8_v5`，ld4 全局 staging + 下一 k-tile 预取），
+  **HGEMM native f16 20.28 TFLOP/s**（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`）；
+  实测峰值 12.36 / 24.89 TFLOP/s，当前距目标约 10–18%，属于后续优化项（详见 `docs/GHiSDTMP-性能报告.md`）。
   - 说明：默认输入是 f32；`--f16in 1` 时 A 按 f16 行主序、B 按 f16 成对打包（[m,k/2] 与 [k/2,n] 的 u32 f16x2）。
+  - 生成器：`tools/gen_gemm_sprint.py`（v5/v4 候选）、`tools/autotune_gemm.py`（tile 形状扫描排序）。
 
 ---
 
-*本手册对应 GHiSDTMP v0.6（`src/ghis.rs` 编译器 `GHISDTMP_COMPILER_V18`：新增 int8 dot4 / bits 内置 / uniform 查表 / HIP Graph；`ghisllm` 本地 LLM 引擎；`ghisgemm` GEMM 基准）。*
+*本手册对应 GHiSDTMP v0.6（`src/compile/` 编译器，缓存键 `GHISDTMP_COMPILER_V20`：int8 dot4 / bits 内置 / uniform 查表 / HIP Graph；分层模块见 `docs/GHiSDTMP-分层架构.md`；`ghisllm` 本地 LLM 引擎；`ghisgemm` GEMM 基准）。*

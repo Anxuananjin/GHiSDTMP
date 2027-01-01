@@ -16,7 +16,7 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | Item | Value |
 |---|---|
 | Name | GHiSDTMP |
-| Version | **V0.0.1** |
+| Version | **V0.0.2** |
 | Author | **Linanxuanjin** |
 | Architect | **Turlstaller** |
 | Compiler engineer | **qingyu** |
@@ -28,12 +28,16 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 
 | Path | Description |
 |---|---|
-| `src/ghis.rs` | **Compiler + HIP runtime** (pure Rust, zero third-party crates): lexer, parser, type check, AMDGPU (gfx1031) codegen, kernel descriptor, LLVM tool invocation and `.hsaco` cache, HIP dynamic loading, GPU buffer pool, HIP Graph |
+| `src/lib.rs` | Crate root `ghisdtmp` (pure Rust, zero third-party crates): layer modules + facade re-exports (see `docs/GHiSDTMP-分层架构.md`) |
+| `src/lang/` (lexer / ast / parser) | **L1 language front end**: tokens → AST → typed AST (pure; no I/O, no GPU) |
+| `src/compile/` (codegen / driver) | **L2 compiler**: AMDGPU (gfx1031) codegen + kernel descriptor; `llvm-mc` / `ld.lld` → `.hsaco`; `.hsaco` cache |
+| `src/runtime/` (hip / buffer / program) | **L3 HIP runtime**: dynamic `amdhip64` loading, highest-priority stream, GPU buffer pool, kernel launch, HIP Graph |
+| `src/kernel.rs` | L0 contract: `KernelInfo` produced by the compiler and consumed by the runtime |
+| `src/host.rs` | L0: workspace discovery (`find_root` / `find_tools`) |
+| `src/rrdb.rs` / `src/pth.rs` | Application backends: RRDBNet (`GhisNet`) and the pure-Rust `.pth` weight reader |
 | `src/bin/ghisc.rs` | Compiler driver: `build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
 | `src/bin/llm.rs` | `ghisllm` local LLM inference engine (GGUF: Qwen3 8B Q4_K_M) |
 | `src/bin/gemm.rs` | `ghisgemm` GEMM correctness check and benchmark (SGEMM / HGEMM) |
-| `src/bin/ghis_rrdb.rs` | RRDBNet super-resolution backend in GHiSDTMP (`GhisNet`) |
-| `src/bin/pth.rs` | Pure-Rust `.pth` (zip + pickle) weight reader |
 | `Cargo.toml` / `ghisbuild.exe` | Standalone crate manifest and the Rust build front-end `ghisbuild` (bins: `ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`) |
 | `src/bin/ghisbuild.rs` | Build front-end source: finds the Rust toolchain, sets up the MSVC environment (vcvars64.bat) if needed, runs `cargo build --release` |
 | `kernels/` | Kernel library (128 `.Ghisprog` files): 22 standard, 27 in `llm/`, 79 in `gemm/` |
@@ -42,7 +46,7 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | `tools/gen_*.py` | Optional kernel source generators (development only; not used at build or run time) |
 | `native/hip/` | HIP runtime (`amdhip64_7.dll` and ROCm dependency DLLs) |
 | `models/` | RRDB super-resolution weights (`esrgan_x4_anime.pth`, used by `ghisc rrcheck`) |
-| `docs/` | `GHiSDTMP-使用手册.md`, `GHiSDTMP-编译器架构.md` (Chinese) |
+| `docs/` | `GHiSDTMP-使用手册.md`, `GHiSDTMP-编译器架构.md`, `GHiSDTMP-分层架构.md` (Chinese), `GHiSDTMP-性能报告.md` (bilingual) |
 | `assets/` | Icons |
 | `CHANGELOG.md` / `LICENSE` / `VERSION` | Changelog / license / version |
 
@@ -114,11 +118,13 @@ See `docs/GHiSDTMP-使用手册.md` (language reference, host API, kernel catalo
 
 | Workload | Measured |
 |---|---|
-| LLM decode (Qwen3 8B Q4_K_M, HIP Graph) | ~50.5 tok/s (19.8 ms/token) |
-| FP32 SGEMM (`sgemm_128x128x16_t16x8_v4`, 4096³) | 9.64 TFLOP/s |
-| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8`, 4096³) | 18.57 TFLOP/s |
-| FP32 / FP16 peak microbenchmarks | 12.55 / 25.1 TFLOP/s |
+| LLM decode (DeepSeek R1 0528 Qwen3 8B Q4_K_M, HIP Graph) | ~48–49 tok/s (20.4–21.0 ms/token) |
+| LLM batch prefill (86-token prompt, 8-token batch) | **123.6 tok/s** (46.9 tok/s with batch off) |
+| FP32 SGEMM (`sgemm_128x128x16_t16x8_v5`, 4096³) | **10.76 TFLOP/s** |
+| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`, 4096³) | **20.28 TFLOP/s** |
+| FP32 / FP16 peak microbenchmarks | 12.36 / 24.89 TFLOP/s |
 
+Details: `docs/GHiSDTMP-性能报告.md` (English + 中文).
 ## License
 
 MITNC-1.0 (MIT + NO CLAUDE License); see `LICENSE` for the full text.
@@ -142,7 +148,7 @@ original license.
 | 项目 | 内容 |
 |---|---|
 | 名称 | GHiSDTMP |
-| 版本 | **V0.0.1** |
+| 版本 | **V0.0.2** |
 | 作者 | **Linanxuanjin** |
 | 架构师 | **Turlstaller** |
 | 编译师 | **qingyu** |
@@ -152,12 +158,16 @@ original license.
 
 | 路径 | 说明 |
 |---|---|
-| `src/ghis.rs` | **编译器 + HIP 运行时**（纯 Rust，零第三方 crate）：词法、语法、类型检查、AMDGPU(gfx1031) 代码生成、kernel 描述符、LLVM 工具调用与 `.hsaco` 缓存、HIP 动态加载、GPU 缓冲池、HIP Graph |
+| `src/lib.rs` | crate 根 `ghisdtmp`（纯 Rust，零第三方 crate）：层模块 + 门面 re-export（详见 `docs/GHiSDTMP-分层架构.md`） |
+| `src/lang/`（lexer / ast / parser） | **L1 语言前端**：词法 → AST → 类型化 AST（纯函数，无 I/O、无 GPU） |
+| `src/compile/`（codegen / driver） | **L2 编译器**：AMDGPU(gfx1031) 代码生成 + kernel 描述符；`llvm-mc` / `ld.lld` → `.hsaco`；`.hsaco` 缓存 |
+| `src/runtime/`（hip / buffer / program） | **L3 HIP 运行时**：动态加载 `amdhip64`、最高优先级流、GPU 缓冲池、kernel 启动、HIP Graph |
+| `src/kernel.rs` | L0 契约：`KernelInfo`（编译器产出、运行时消费） |
+| `src/host.rs` | L0：工作区定位（`find_root` / `find_tools`） |
+| `src/rrdb.rs` / `src/pth.rs` | 应用后端：RRDBNet（`GhisNet`）与纯 Rust 的 `.pth` 权重读取器 |
 | `src/bin/ghisc.rs` | 编译器驱动：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
 | `src/bin/llm.rs` | `ghisllm` 本地 LLM 推理引擎（GGUF：Qwen3 8B Q4_K_M） |
 | `src/bin/gemm.rs` | `ghisgemm` GEMM 数值校验与基准（SGEMM / HGEMM） |
-| `src/bin/ghis_rrdb.rs` | GHiSDTMP 版 RRDBNet 超分推理后端（`GhisNet`） |
-| `src/bin/pth.rs` | 纯 Rust 的 `.pth`（zip + pickle）权重读取器 |
 | `Cargo.toml` / `ghisbuild.exe` | 独立 crate 清单与 Rust 构建前端 `ghisbuild`（四个 bin：`ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`） |
 | `src/bin/ghisbuild.rs` | 构建前端源码：定位 Rust 工具链、必要时从 vcvars64.bat 取 MSVC 环境、执行 `cargo build --release` |
 | `kernels/` | 内核库（128 个 `.Ghisprog`）：标准 22、`llm/` 27、`gemm/` 79 |
@@ -166,7 +176,7 @@ original license.
 | `tools/gen_*.py` | 可选的内核源码生成脚本（开发期用，不参与编译和运行） |
 | `native/hip/` | HIP 运行时（`amdhip64_7.dll` 及 ROCm 依赖 DLL） |
 | `models/` | RRDB 超分权重（`esrgan_x4_anime.pth`，供 `ghisc rrcheck` 使用） |
-| `docs/` | `GHiSDTMP-使用手册.md`、`GHiSDTMP-编译器架构.md`（中文） |
+| `docs/` | `GHiSDTMP-使用手册.md`、`GHiSDTMP-编译器架构.md`、`GHiSDTMP-分层架构.md`（中文）、`GHiSDTMP-性能报告.md`（中英） |
 | `assets/` | 图标 |
 | `CHANGELOG.md` / `LICENSE` / `VERSION` | 更新日志 / 许可证 / 版本 |
 
@@ -232,11 +242,13 @@ file.Ghisprog
 
 | 项目 | 实测 |
 |---|---|
-| LLM decode（Qwen3 8B Q4_K_M，HIP Graph） | ~50.5 tok/s（19.8 ms/token） |
-| FP32 SGEMM（`sgemm_128x128x16_t16x8_v4`，4096³） | 9.64 TFLOP/s |
-| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8`，4096³） | 18.57 TFLOP/s |
-| FP32 / FP16 峰值微基准 | 12.55 / 25.1 TFLOP/s |
+| LLM decode（DeepSeek R1 0528 Qwen3 8B Q4_K_M，HIP Graph） | ~48–49 tok/s（20.4–21.0 ms/token） |
+| LLM 批量 prefill（86 token prompt，8 token 一批） | **123.6 tok/s**（关闭批处理 46.9 tok/s） |
+| FP32 SGEMM（`sgemm_128x128x16_t16x8_v5`，4096³） | **10.76 TFLOP/s** |
+| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`，4096³） | **20.28 TFLOP/s** |
+| FP32 / FP16 峰值微基准 | 12.36 / 24.89 TFLOP/s |
 
+详见 `docs/GHiSDTMP-性能报告.md`（英文 + 中文）。
 ### 许可
 
 MITNC-1.0（MIT + NO CLAUDE License），全文见 `LICENSE`。

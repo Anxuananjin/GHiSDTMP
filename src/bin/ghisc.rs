@@ -1,10 +1,9 @@
 // ghisc — GHiSDTMP compiler / self-test driver.
-#[path = "../ghis.rs"]
-mod ghis;
-mod ghis_rrdb;
-mod pth;
-
-use ghis::{Arg, Gpu, GpuProgram};
+use ghisdtmp::compile::{build_cached, compile_source};
+use ghisdtmp::host::{find_root, find_tools};
+use ghisdtmp::pth;
+use ghisdtmp::rrdb;
+use ghisdtmp::runtime::{gpu, Arg, Gpu, GpuBuffer, GpuProgram, Kernel};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -35,7 +34,7 @@ fn main() {
 }
 
 fn find_tools_or_err(root: &Path) -> Result<PathBuf, String> {
-    ghis::find_tools(root).ok_or_else(|| {
+    find_tools(root).ok_or_else(|| {
         format!(
             "未找到 GHiSDTMP 后端工具（应位于 {}）",
             root.join("tools").join("ghis").display()
@@ -53,7 +52,7 @@ fn cmd_build(args: &[String]) -> i32 {
     } else {
         PathBuf::from(&src).with_extension("hsaco")
     };
-    let root = ghis::find_root();
+    let root = find_root();
     let tools = match find_tools_or_err(&root) {
         Ok(t) => t,
         Err(e) => {
@@ -69,7 +68,7 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     };
     let work = root.join("tmp").join("ghis");
-    match ghis::compile_source(&source, &tools, &work) {
+    match compile_source(&source, &tools, &work) {
         Ok(c) => {
             if let Err(e) = std::fs::write(&out, &c.hsaco) {
                 eprintln!("写入 {} 失败: {e}", out.display());
@@ -101,7 +100,7 @@ fn cmd_info(args: &[String]) -> i32 {
         Some(s) => s.clone(),
         None => return usage(),
     };
-    let root = ghis::find_root();
+    let root = find_root();
     let tools = match find_tools_or_err(&root) {
         Ok(t) => t,
         Err(e) => {
@@ -116,7 +115,7 @@ fn cmd_info(args: &[String]) -> i32 {
             return 1;
         }
     };
-    match ghis::compile_source(&source, &tools, &root.join("tmp").join("ghis")) {
+    match compile_source(&source, &tools, &root.join("tmp").join("ghis")) {
         Ok(c) => {
             for k in &c.kernels {
                 println!(
@@ -144,7 +143,7 @@ fn load_prog(
 ) -> Result<GpuProgram, String> {
     let src = std::fs::read_to_string(root.join("kernels").join(file))
         .map_err(|e| format!("读取 {file} 失败: {e}"))?;
-    let (path, infos) = ghis::build_cached(&src, tools, work, cache)?;
+    let (path, infos) = build_cached(&src, tools, work, cache)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     gpu.load_program(&bytes, infos)
 }
@@ -165,7 +164,7 @@ fn load_prog_any(
     };
     let src = std::fs::read_to_string(&src_path)
         .map_err(|e| format!("读取 {} 失败: {e}", src_path.display()))?;
-    let (path, infos) = ghis::build_cached(&src, tools, work, cache)?;
+    let (path, infos) = build_cached(&src, tools, work, cache)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     gpu.load_program(&bytes, infos)
 }
@@ -356,7 +355,7 @@ impl<'a> CpuRef<'a> {
 }
 
 fn cmd_rrcheck() -> i32 {
-    let root = ghis::find_root();
+    let root = find_root();
     let ckpt_path = root.join("models").join("esrgan_x4_anime.pth");
     let ckpt = match pth::Checkpoint::load_pth(&ckpt_path) {
         Ok(c) => c,
@@ -376,7 +375,7 @@ fn cmd_rrcheck() -> i32 {
         }
     }
     let cpu = CpuRef { w: &wmap, b: &bmap };
-    let ghis = match ghis_rrdb::GhisNet::new(&ckpt) {
+    let ghis = match rrdb::GhisNet::new(&ckpt) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("GHiSDTMP 后端初始化失败: {e}");
@@ -440,7 +439,7 @@ fn cmd_rrcheck() -> i32 {
 }
 
 fn cmd_bench(which: Option<&str>) -> i32 {
-    let root = ghis::find_root();
+    let root = find_root();
     let tools = match find_tools_or_err(&root) {
         Ok(t) => t,
         Err(e) => {
@@ -448,7 +447,7 @@ fn cmd_bench(which: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let gpu = match ghis::gpu(&root) {
+    let gpu = match gpu(&root) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("初始化 GHiSDTMP 运行时失败: {e}");
@@ -551,7 +550,7 @@ fn cmd_bench(which: Option<&str>) -> i32 {
 }
 
 fn cmd_peak(which: Option<&str>) -> i32 {
-    let root = ghis::find_root();
+    let root = find_root();
     let tools = match find_tools_or_err(&root) {
         Ok(t) => t,
         Err(e) => {
@@ -559,7 +558,7 @@ fn cmd_peak(which: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let gpu = match ghis::gpu(&root) {
+    let gpu = match gpu(&root) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("初始化 GHiSDTMP 运行时失败: {e}");
@@ -615,7 +614,7 @@ fn cmd_peak(which: Option<&str>) -> i32 {
 }
 
 fn cmd_selftest() -> i32 {
-    let root = ghis::find_root();
+    let root = find_root();
     let tools = match find_tools_or_err(&root) {
         Ok(t) => t,
         Err(e) => {
@@ -623,7 +622,7 @@ fn cmd_selftest() -> i32 {
             return 1;
         }
     };
-    let gpu = match ghis::gpu(&root) {
+    let gpu = match gpu(&root) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("初始化 GHiSDTMP 运行时失败: {e}");
@@ -970,7 +969,7 @@ fn cmd_selftest() -> i32 {
 fn run_conv_case(
     gpu: &'static Gpu,
     _prog: &GpuProgram,
-    k: &ghis::Kernel,
+    k: &Kernel,
     label: &str,
     h: u32,
     w: u32,
@@ -981,7 +980,7 @@ fn run_conv_case(
     let total_cin: usize = cins.iter().sum();
     let hw = (h * w) as usize;
     let mut inputs: Vec<Vec<f32>> = Vec::new();
-    let mut bufs: Vec<ghis::GpuBuffer> = Vec::new();
+    let mut bufs: Vec<GpuBuffer> = Vec::new();
     for (slot, &c) in cins.iter().enumerate() {
         let v: Vec<f32> = (0..c * hw)
             .map(|i| {

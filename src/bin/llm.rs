@@ -20,10 +20,9 @@ fn prof_add(slot: usize, t: Instant) {
     }
 }
 
-#[path = "../ghis.rs"]
-mod ghis;
-
-use crate::ghis::{Arg, Gpu, GpuBuffer, GpuProgram};
+use ghisdtmp::compile::build_cached;
+use ghisdtmp::host::{find_root, find_tools};
+use ghisdtmp::runtime::{gpu, Arg, Gpu, GpuBuffer, GpuProgram, GraphExec, Kernel};
 
 // ===========================================================================
 // float16 helpers (host side)
@@ -698,6 +697,70 @@ pub const WKIND_Q4K: u32 = 0;
 pub const WKIND_Q6K: u32 = 1;
 pub const WKIND_F16: u32 = 2;
 
+/// GGUF model descriptor: architecture hyper-parameters + tensor-name mapping.
+///
+/// One place that knows how a GGUF file describes a transformer: which metadata
+/// keys hold the dimensions, and which tensors belong to a layer. Adding a new
+/// architecture family means adding a branch here, not touching the loader.
+pub struct ModelSpec {
+    /// `general.architecture` (e.g. "qwen3", "llama")
+    pub arch: String,
+    /// `general.name` (e.g. "DeepSeek R1 0528 Qwen3 8B")
+    pub name: String,
+    pub n_layer: usize,
+    pub n_embd: usize,
+    pub n_ff: usize,
+    pub n_head: usize,
+    pub n_kv: usize,
+    pub head_dim: usize,
+    pub eps: f32,
+    pub rope_base: f32,
+    pub yarn_type: String,
+    pub yarn_factor: f32,
+    pub yarn_orig: f32,
+    /// qwen3 has per-head q/k RMSNorm (attn_q_norm / attn_k_norm); llama does not.
+    pub has_qk_norm: bool,
+}
+
+impl ModelSpec {
+    /// Read the descriptor from GGUF metadata. `max_ctx` is accepted for future
+    /// per-arch context limits; unknown architectures fall back to qwen3 shapes.
+    pub fn from_gguf(g: &Gguf) -> ModelSpec {
+        let arch = g.kv_str("general.architecture").unwrap_or("qwen3").to_string();
+        let name = g.kv_str("general.name").unwrap_or("").to_string();
+        let get = |k: &str, d: u32| g.kv_u32(k).unwrap_or(d);
+        let n_embd = get(&format!("{arch}.embedding_length"), 4096) as usize;
+        let n_head = get(&format!("{arch}.attention.head_count"), 32) as usize;
+        let head_dim = get(&format!("{arch}.attention.key_length"), (n_embd / n_head.max(1)) as u32) as usize;
+        let n_layer = get(&format!("{arch}.block_count"), 36) as usize;
+        ModelSpec {
+            n_layer,
+            n_embd,
+            n_ff: get(&format!("{arch}.feed_forward_length"), 12288) as usize,
+            n_head,
+            n_kv: get(&format!("{arch}.attention.head_count_kv"), 8) as usize,
+            head_dim,
+            eps: g.kv_f32(&format!("{arch}.attention.layer_norm_rms_epsilon")).unwrap_or(1e-6),
+            rope_base: g.kv_f32(&format!("{arch}.rope.freq_base")).unwrap_or(10000.0),
+            yarn_type: g.kv_str(&format!("{arch}.rope.scaling.type")).unwrap_or("").to_string(),
+            yarn_factor: g.kv_f32(&format!("{arch}.rope.scaling.factor")).unwrap_or(1.0),
+            yarn_orig: get(&format!("{arch}.rope.scaling.original_context_length"), 32768) as f32,
+            has_qk_norm: g.tensor("blk.0.attn_q_norm.weight").is_ok(),
+            arch,
+            name,
+        }
+    }
+    /// Layer tensor name: `blk.{l}.{suffix}` (GGUF llama.cpp naming for every
+    /// supported family: qwen3 and llama share these role names).
+    pub fn blk(&self, l: usize, suffix: &str) -> String {
+        format!("blk.{l}.{suffix}")
+    }
+    /// Global (non-layer) tensor name, e.g. "token_embd.weight".
+    pub fn global(&self, suffix: &str) -> String {
+        suffix.to_string()
+    }
+}
+
 #[derive(Clone)]
 pub struct WPack {
     pub kind: u32,
@@ -775,7 +838,7 @@ pub struct Llm {
     pub xq_b: GpuBuffer,
     pub xs_b: GpuBuffer,
     pub xb_b: GpuBuffer,
-    pub graph: Option<ghis::GraphExec>,
+    pub graph: Option<GraphExec>,
     pub layers: Vec<LayW>,
     pub out_norm: u32,
     pub embed_base: u32,
@@ -801,7 +864,7 @@ fn dump_f32_row(gpu: &Gpu, buf: &GpuBuffer, off: usize, n: usize, path: &str) {
 fn load_prog(gpu: &'static Gpu, root: &Path, tools: &Path, cache: &Path, work: &Path, file: &str) -> Result<GpuProgram, String> {
     let src = std::fs::read_to_string(root.join("kernels").join("llm").join(file))
         .map_err(|e| format!("读取内核 {file} 失败: {e}"))?;
-    let (path, infos) = ghis::build_cached(&src, tools, work, cache)?;
+    let (path, infos) = build_cached(&src, tools, work, cache)?;
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     gpu.load_program(&bytes, infos)
 }
@@ -847,19 +910,15 @@ impl Llm {
     pub fn new(path: &str, max_ctx: usize) -> Result<Llm, String> {
         let gguf = Gguf::open(path)?;
         let tok = Tokenizer::from_gguf(&gguf)?;
-        let arch = gguf.kv_str("general.architecture").unwrap_or("qwen3").to_string();
-        let get = |k: &str, d: u32| gguf.kv_u32(k).unwrap_or(d);
-        let n_layer = get(&format!("{arch}.block_count"), 36) as usize;
-        let n_embd = get(&format!("{arch}.embedding_length"), 4096) as usize;
-        let n_ff = get(&format!("{arch}.feed_forward_length"), 12288) as usize;
-        let n_head = get(&format!("{arch}.attention.head_count"), 32) as usize;
-        let n_kv = get(&format!("{arch}.attention.head_count_kv"), 8) as usize;
-        let head_dim = get(&format!("{arch}.attention.key_length"), 128) as usize;
-        let eps = gguf.kv_f32(&format!("{arch}.attention.layer_norm_rms_epsilon")).unwrap_or(1e-6);
-        let rope_base = gguf.kv_f32(&format!("{arch}.rope.freq_base")).unwrap_or(10000.0);
-        let yarn_type = gguf.kv_str(&format!("{arch}.rope.scaling.type")).unwrap_or("").to_string();
-        let yarn_factor = gguf.kv_f32(&format!("{arch}.rope.scaling.factor")).unwrap_or(1.0);
-        let yarn_orig = get(&format!("{arch}.rope.scaling.original_context_length"), 32768) as f32;
+        let spec = ModelSpec::from_gguf(&gguf);
+        let arch = spec.arch.clone();
+        let (n_layer, n_embd, n_ff) = (spec.n_layer, spec.n_embd, spec.n_ff);
+        let (n_head, n_kv, head_dim) = (spec.n_head, spec.n_kv, spec.head_dim);
+        let eps = spec.eps;
+        let rope_base = spec.rope_base;
+        let yarn_type = spec.yarn_type.clone();
+        let yarn_factor = spec.yarn_factor;
+        let yarn_orig = spec.yarn_orig;
         let yarn_on = match std::env::var("GHIS_YARN") {
             Ok(v) => v != "0",
             Err(_) => yarn_type == "yarn" && yarn_factor > 1.0,
@@ -867,9 +926,9 @@ impl Llm {
         let lpr_4096: usize = std::env::var("GHIS_LLM_LPR").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
         let lpr_12288: usize = 4;
 
-        let root = ghis::find_root();
-        let tools = ghis::find_tools(&root).ok_or_else(|| "未找到 GHiSDTMP 工具 (tools/ghis)".to_string())?;
-        let gpu = ghis::gpu(&root)?;
+        let root = find_root();
+        let tools = find_tools(&root).ok_or_else(|| "未找到 GHiSDTMP 工具 (tools/ghis)".to_string())?;
+        let gpu = gpu(&root)?;
         let cache = root.join("data").join("ghis_cache");
         let work = root.join("tmp").join("ghis");
         let files = [
@@ -912,13 +971,13 @@ impl Llm {
             b
         };
         // embedding (raw Q4_K natural layout, no repack)
-        let emb_raw = gguf.read_tensor("token_embd.weight")?;
+        let emb_raw = gguf.read_tensor(&spec.global("token_embd.weight"))?;
         let embed_base = wbase(&mut words);
         for c in emb_raw.chunks_exact(4) {
             words.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
         }
         drop(emb_raw);
-        let vocab = gguf.tensor("token_embd.weight")?.dims[1] as usize;
+        let vocab = gguf.tensor(&spec.global("token_embd.weight"))?.dims[1] as usize;
 
         let mut misc: Vec<f32> = Vec::new();
         let mut add_norm = |g: &Gguf, name: &str, dst: &mut Vec<f32>| -> Result<u32, String> {
@@ -929,14 +988,14 @@ impl Llm {
             }
             Ok(base)
         };
-        let out_norm = add_norm(&gguf, "output_norm.weight", &mut misc)?;
+        let out_norm = add_norm(&gguf, &spec.global("output_norm.weight"), &mut misc)?;
         let mut layers = Vec::with_capacity(n_layer);
         for l in 0..n_layer {
             let p = format!("blk.{l}");
-            let an = add_norm(&gguf, &format!("{p}.attn_norm.weight"), &mut misc)?;
-            let fnm = add_norm(&gguf, &format!("{p}.ffn_norm.weight"), &mut misc)?;
-            let qnrm = add_norm(&gguf, &format!("{p}.attn_q_norm.weight"), &mut misc)?;
-            let knrm = add_norm(&gguf, &format!("{p}.attn_k_norm.weight"), &mut misc)?;
+            let an = add_norm(&gguf, &spec.blk(l, "attn_norm.weight"), &mut misc)?;
+            let fnm = add_norm(&gguf, &spec.blk(l, "ffn_norm.weight"), &mut misc)?;
+            let qnrm = if spec.has_qk_norm { add_norm(&gguf, &spec.blk(l, "attn_q_norm.weight"), &mut misc)? } else { 0 };
+            let knrm = if spec.has_qk_norm { add_norm(&gguf, &spec.blk(l, "attn_k_norm.weight"), &mut misc)? } else { 0 };
             let mut pack = |name: String, k: usize, n_rows: usize, lpr: usize, dst: &mut Vec<u32>| -> Result<WPack, String> {
                 let info = gguf.tensor(&name)?;
                 let raw = gguf.read_tensor(&name)?;
@@ -958,13 +1017,13 @@ impl Llm {
                 };
                 Ok(WPack { kind, lpr, k, n_rows, wbase: base, kernel })
             };
-            let q = pack(format!("{p}.attn_q.weight"), n_embd, n_embd, lpr_4096, &mut words)?;
-            let kk = pack(format!("{p}.attn_k.weight"), n_embd, n_kv * head_dim, lpr_4096, &mut words)?;
-            let v = pack(format!("{p}.attn_v.weight"), n_embd, n_kv * head_dim, 8, &mut words)?;
-            let o = pack(format!("{p}.attn_output.weight"), n_embd, n_embd, lpr_4096, &mut words)?;
-            let gate = pack(format!("{p}.ffn_gate.weight"), n_embd, n_ff, lpr_4096, &mut words)?;
-            let up = pack(format!("{p}.ffn_up.weight"), n_embd, n_ff, lpr_4096, &mut words)?;
-            let down = pack(format!("{p}.ffn_down.weight"), n_ff, n_embd, lpr_12288, &mut words)?;
+            let q = pack(spec.blk(l, "attn_q.weight"), n_embd, n_embd, lpr_4096, &mut words)?;
+            let kk = pack(spec.blk(l, "attn_k.weight"), n_embd, n_kv * head_dim, lpr_4096, &mut words)?;
+            let v = pack(spec.blk(l, "attn_v.weight"), n_embd, n_kv * head_dim, 8, &mut words)?;
+            let o = pack(spec.blk(l, "attn_output.weight"), n_embd, n_embd, lpr_4096, &mut words)?;
+            let gate = pack(spec.blk(l, "ffn_gate.weight"), n_embd, n_ff, lpr_4096, &mut words)?;
+            let up = pack(spec.blk(l, "ffn_up.weight"), n_embd, n_ff, lpr_4096, &mut words)?;
+            let down = pack(spec.blk(l, "ffn_down.weight"), n_ff, n_embd, lpr_12288, &mut words)?;
             layers.push(LayW {
                 attn_norm: an,
                 ffn_norm: fnm,
@@ -1071,8 +1130,9 @@ impl Llm {
         let xb_b = Gpu::alloc(gpu, (nt_batch * n_ff / 32).max(16) * 4)?;
 
         eprintln!(
-            "[ghisllm] 模型 {} 层={} d={} ff={} heads={}/{} hd={} vocab={} 权重 {:.2} GB 准备 {:.1}s yarn={} lpr={}",
+            "[ghisllm] 模型 {} ({}) 层={} d={} ff={} heads={}/{} hd={} vocab={} 权重 {:.2} GB 准备 {:.1}s yarn={} lpr={}",
             arch,
+            spec.name,
             n_layer,
             n_embd,
             n_ff,
@@ -1152,7 +1212,7 @@ impl Llm {
         })
     }
 
-    fn kern(&self, name: &str) -> Result<&ghis::Kernel, String> {
+    fn kern(&self, name: &str) -> Result<&Kernel, String> {
         for p in &self.progs {
             if let Ok(k) = p.kernel(name) {
                 return Ok(k);
@@ -2400,6 +2460,88 @@ fn pcheck(path: &str) -> Result<(), String> {
         }
         println!("[pstep] rope_qkv_b q worst={wq:.3e}");
         println!("[pstep] rope_qkv_b k worst={wk:.3e} at tok {}, head {}, elem {}", wki.0, wki.1, wki.2);
+        // ---- CPU reference, elementwise: rotate_half pairs (i, i+64) ----
+        {
+            // the single-token loop above wrote its KV cache with vbase = 0 (clobbers
+            // kbase = 0), so re-run the batch kernel on a clean cache for this check
+            llm.kvbuf.upload(&vec![0u8; kvlen])?;
+            llm.kn_b.upload_f32(&xk)?;
+            llm.qn_b.upload_f32(&xq)?;
+            llm.v_b.upload_f32(&xk)?;
+            llm.gpu.launch(kb, (llm.cfg_n_head as u32, nt as u32, 1), &[
+                Arg::Buffer(&llm.qn_b), Arg::Buffer(&llm.kn_b), Arg::Buffer(&llm.v_b), Arg::Buffer(&llm.kvbuf),
+                Arg::Buffer(&llm.cos_t), Arg::Buffer(&llm.sin_t),
+                Arg::U32(0), Arg::U32(llm.cfg_n_layer as u32 * llm.cfg_n_kv as u32 * llm.max_ctx as u32 * 64),
+                Arg::U32(llm.max_ctx as u32), Arg::Buffer(&llm.pos_b),
+                Arg::U32(d as u32), Arg::U32(nkv_hd as u32),
+            ])?;
+            gpu.sync()?;
+            llm.qn_b.download_f32(&mut qn_b2)?;
+            llm.kn_b.download_f32(&mut kn_b2)?;
+            let half = llm.cfg_head_dim / 2;
+            let mut cos_all = vec![0f32; llm.max_ctx * half];
+            let mut sin_all = vec![0f32; llm.max_ctx * half];
+            llm.cos_t.download_f32(&mut cos_all)?;
+            llm.sin_t.download_f32(&mut sin_all)?;
+            let mut cq = 0f32;
+            let mut ck = 0f32;
+            let mut ckv = 0f32;
+            let vbase_w = (llm.cfg_n_layer * llm.cfg_n_kv * llm.max_ctx * 64) as usize;
+            let mut kv_bytes = vec![0u8; 64 * 4];
+            for t in 0..nt {
+                let pos = t;
+                let c = &cos_all[pos * half..(pos + 1) * half];
+                let s = &sin_all[pos * half..(pos + 1) * half];
+                for hh in 0..llm.cfg_n_head {
+                    let base = t * d + hh * 128;
+                    for e in 0..128 {
+                        let exp = if e < half {
+                            xq[base + e] * c[e] - xq[base + e + half] * s[e]
+                        } else {
+                            let i = e - half;
+                            xq[base + i] * s[i] + xq[base + e] * c[i]
+                        };
+                        cq = cq.max((qn_b2[base + e] - exp).abs());
+                    }
+                }
+                for h in 0..llm.cfg_n_kv {
+                    let kb = t * nkv_hd + h * half * 2;
+                    let mut expk = vec![0f32; half * 2];
+                    for e in 0..half * 2 {
+                        let exp = if e < half {
+                            xk[kb + e] * c[e] - xk[kb + e + half] * s[e]
+                        } else {
+                            let i = e - half;
+                            xk[kb + i] * s[i] + xk[kb + e] * c[i]
+                        };
+                        expk[e] = exp;
+                        ck = ck.max((kn_b2[kb + e] - exp).abs());
+                    }
+                    let off = (h * llm.max_ctx * 64 + pos * 64) * 4;
+                    llm.kvbuf.download_at(off, &mut kv_bytes)?;
+                    for w in 0..64 {
+                        let word = u32::from_le_bytes([kv_bytes[w * 4], kv_bytes[w * 4 + 1], kv_bytes[w * 4 + 2], kv_bytes[w * 4 + 3]]);
+                        let g0 = f16_to_f32((word & 0xffff) as u16);
+                        let g1 = f16_to_f32((word >> 16) as u16);
+                        let w0 = f16_to_f32(f32_to_f16(expk[2 * w]));
+                        let w1 = f16_to_f32(f32_to_f16(expk[2 * w + 1]));
+                        ckv = ckv.max((g0 - w0).abs()).max((g1 - w1).abs());
+                    }
+                    // v words: consecutive f16 pairs of the raw v vector
+                    let voff = (vbase_w + h * llm.max_ctx * 64 + pos * 64) * 4;
+                    llm.kvbuf.download_at(voff, &mut kv_bytes)?;
+                    for w in 0..64 {
+                        let word = u32::from_le_bytes([kv_bytes[w * 4], kv_bytes[w * 4 + 1], kv_bytes[w * 4 + 2], kv_bytes[w * 4 + 3]]);
+                        let g0 = f16_to_f32((word & 0xffff) as u16);
+                        let g1 = f16_to_f32((word >> 16) as u16);
+                        let w0 = f16_to_f32(f32_to_f16(xk[kb + 2 * w]));
+                        let w1 = f16_to_f32(f32_to_f16(xk[kb + 2 * w + 1]));
+                        ckv = ckv.max((g0 - w0).abs()).max((g1 - w1).abs());
+                    }
+                }
+            }
+            println!("[pstep] rope CPU-ref (rotate_half i,i+64): q={cq:.3e} k={ck:.3e} kv_f16={ckv:.3e}");
+        }
     }
     // ---- stepwise: rmsnorm multi-row ----
     {

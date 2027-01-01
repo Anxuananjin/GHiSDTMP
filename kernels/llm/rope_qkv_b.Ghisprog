@@ -1,4 +1,5 @@
 # GHiSDTMP LLM: batched fused RoPE(q)+RoPE(k)+kv store; grid = (heads, NT).
+# RoPE pairs (i, i+64); k lanes t < 32 own pairs (2t,2t+64) and (2t+1,2t+65) — race-free.
 #[workgroup(64, 1, 1)]
 fn rope_qkv_b(q: ptr<f32>, k: ptr<f32>, v: ptr<f32>, cache: ptr<u32>, cos_t: ptr<f32>, sin_t: ptr<f32>, kbase: u32, vbase: u32, ctx: u32, pp: ptr<u32>, qstride: u32, kstride: u32):
     let tb = wid.y
@@ -13,25 +14,28 @@ fn rope_qkv_b(q: ptr<f32>, k: ptr<f32>, v: ptr<f32>, cache: ptr<u32>, cos_t: ptr
     q[qb + t] = a * c - b * s
     q[qb + t + 64] = a * s + b * c
     if h < 8:
-        let kb2 = tb * kstride + h * 128
-        let idx0 = 2 * t
-        let idx1 = idx0 + 1
-        let c0 = cos_t[pos * 64 + idx0]
-        let s0 = sin_t[pos * 64 + idx0]
-        let c1 = cos_t[pos * 64 + idx1]
-        let s1 = sin_t[pos * 64 + idx1]
-        let ka0 = k[kb2 + idx0]
-        let ka1 = k[kb2 + idx1]
-        let kb0 = k[kb2 + 64 + idx0]
-        let kb1 = k[kb2 + 64 + idx1]
-        let nk0 = ka0 * c0 - kb0 * s0
-        let nk1 = ka1 * c1 - kb1 * s1
-        let nk2 = ka0 * s0 + kb0 * c0
-        let nk3 = ka1 * s1 + kb1 * c1
-        k[kb2 + idx0] = nk0
-        k[kb2 + idx1] = nk1
-        k[kb2 + 64 + idx0] = nk2
-        k[kb2 + 64 + idx1] = nk3
-        let dst = h * ctx * 64 + pos * 64 + t
-        cache[kbase + dst] = pack_f16(nk0, nk1)
-        cache[vbase + dst] = pack_f16(v[kb2 + idx0], v[kb2 + idx1])
+        if t < 32:
+            let kb2 = tb * kstride + h * 128
+            let i0 = 2 * t
+            let i1 = i0 + 1
+            let c0 = cos_t[pos * 64 + i0]
+            let s0 = sin_t[pos * 64 + i0]
+            let c1 = cos_t[pos * 64 + i1]
+            let s1 = sin_t[pos * 64 + i1]
+            let ka0 = k[kb2 + i0]
+            let ka1 = k[kb2 + i1]
+            let kb0 = k[kb2 + 64 + i0]
+            let kb1 = k[kb2 + 64 + i1]
+            let nk0 = ka0 * c0 - kb0 * s0
+            let nk1 = ka1 * c1 - kb1 * s1
+            let nk2 = ka0 * s0 + kb0 * c0
+            let nk3 = ka1 * s1 + kb1 * c1
+            k[kb2 + i0] = nk0
+            k[kb2 + i1] = nk1
+            k[kb2 + 64 + i0] = nk2
+            k[kb2 + 64 + i1] = nk3
+            let dst = h * ctx * 64 + pos * 64 + t
+            cache[kbase + dst] = pack_f16(nk0, nk1)
+            cache[kbase + dst + 32] = pack_f16(nk2, nk3)
+            cache[vbase + dst] = pack_f16(v[kb2 + i0], v[kb2 + i1])
+            cache[vbase + dst + 32] = pack_f16(v[kb2 + 64 + i0], v[kb2 + 64 + i1])

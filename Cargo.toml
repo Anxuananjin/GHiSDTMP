@@ -1,10 +1,14 @@
 [package]
 name = "ghisdtmp"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 autobins = false
 description = "GHiSDTMP — GPU High-Speed Direct Translation Machine Programming (gfx1031 compiler + HIP runtime)"
 license = "LicenseRef-MITNC-1.0"
+
+[lib]
+name = "ghisdtmp"
+path = "src/lib.rs"
 
 [[bin]]
 name = "ghisc"

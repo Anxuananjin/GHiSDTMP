@@ -2,10 +2,9 @@
 //
 // Usage: ghisgemm <kernel.Ghisprog> [--m 4096] [--n 4096] [--k 4096] [--check 1]
 
-#[path = "../ghis.rs"]
-mod ghis;
-
-use ghis::{Arg, Gpu, GpuBuffer};
+use ghisdtmp::compile::build_cached;
+use ghisdtmp::host::{find_root, find_tools};
+use ghisdtmp::runtime::{gpu, Arg, Gpu, GpuBuffer};
 use std::time::Instant;
 
 fn opt(args: &[String], name: &str, def: usize) -> usize {
@@ -91,13 +90,13 @@ fn main() {
     let bn_opt = opt(&args[2..], "--bn", 0);
     let ones = opt(&args[2..], "--ones", 0) != 0;
 
-    let root = ghis::find_root();
-    let tools = ghis::find_tools(&root).expect("未找到 GHiSDTMP 工具 (tools/ghis)");
-    let gpu = ghis::gpu(&root).expect("GPU 初始化失败");
+    let root = find_root();
+    let tools = find_tools(&root).expect("未找到 GHiSDTMP 工具 (tools/ghis)");
+    let gpu = gpu(&root).expect("GPU 初始化失败");
     let cache = root.join("data").join("ghis_cache");
     let work = root.join("tmp").join("ghis");
     let src = std::fs::read_to_string(src_path).expect("读取内核源码失败");
-    let (path, infos) = ghis::build_cached(&src, &tools, &work, &cache).expect("编译内核失败");
+    let (path, infos) = build_cached(&src, &tools, &work, &cache).expect("编译内核失败");
     let bytes = std::fs::read(&path).expect("读取 hsaco 失败");
     let prog = gpu.load_program(&bytes, infos).expect("加载内核失败");
     let name = src

@@ -1,8 +1,10 @@
 # GHiSDTMP 编译器与运行时架构
 
-版本：V0.0.1（编译器缓存键 `GHISDTMP_COMPILER_V20`）
+版本：V0.0.2（编译器缓存键 `GHISDTMP_COMPILER_V20`）
 
-GHiSDTMP 编译器与运行时全部写在 `src/ghis.rs`（纯 Rust，只依赖 `std`），驱动在 `src/bin/`。
+GHiSDTMP 编译器与运行时写在 `ghisdtmp` 库（`src/lib.rs`，纯 Rust，只依赖 `std`），按层分为
+`src/lang/`（前端）、`src/compile/`（编译器）、`src/runtime/`（HIP 运行时）与 `src/kernel.rs`、`src/host.rs`；
+驱动在 `src/bin/`。分层与依赖规则见 [GHiSDTMP-分层架构.md](GHiSDTMP-分层架构.md)。
 `.Ghisprog` 源码经编译器直接生成 AMDGPU（gfx1031）汇编与 kernel 描述符，再由随包的
 `llvm-mc.exe` / `ld.lld.exe` 汇编链接成 HSA 代码对象（`.hsaco`），最后由 HIP 运行时加载到
 最高优先级流上执行。没有解释器，没有 JIT 中间层，运行时不经过任何脚本语言。
@@ -24,12 +26,22 @@ file.Ghisprog
 
 | 文件 | 行数 | 说明 |
 |---|---:|---|
-| `src/ghis.rs` | 4696 | 词法、语法、类型、代码生成、kernel 元数据、编译缓存、HIP 运行时封装、GPU 缓冲池、HIP Graph |
-| `src/bin/ghisc.rs` | 1109 | 编译器驱动：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
-| `src/bin/llm.rs` | 2878 | 本地 LLM 推理引擎 `ghisllm`（GGUF Qwen3 8B Q4_K_M） |
-| `src/bin/gemm.rs` | 289 | GEMM 数值校验与基准 `ghisgemm` |
-| `src/bin/ghis_rrdb.rs` | 385 | GHiSDTMP 版 RRDBNet 推理后端（超分） |
-| `src/bin/pth.rs` | 533 | 纯 Rust 的 `.pth`（zip + pickle）权重读取器 |
+| `src/lib.rs` | 41 | crate 根 `ghisdtmp`：声明层模块 + 门面 re-export |
+| `src/lang/lexer.rs` | 196 | 词法：缩进 / `#[...]` 属性 / 注释 → `Tok` 流 |
+| `src/lang/ast.rs` | 149 | AST 类型：`Elem` / `Ty` / `Expr` / `Stmt` / `KernelDef` / `Program` |
+| `src/lang/parser.rs` | 754 | 语法：`Tok` 流 → AST（`parse_program`、`lit_of`） |
+| `src/compile/codegen.rs` | 2785 | 代码生成：类型检查、AMDGPU(gfx1031) 汇编、kernel 描述符、YAML 元数据（`Cg`、`compile_kernel`） |
+| `src/compile/driver.rs` | 166 | 编译驱动：`compile_source`（`llvm-mc` / `ld.lld` → `.hsaco`）、`build_cached`（哈希缓存） |
+| `src/runtime/hip.rs` | 374 | HIP 动态加载（`win` / `Hip`）、`Gpu`、`GraphExec` |
+| `src/runtime/buffer.rs` | 149 | `GpuBuffer`：上传/下载 + 缓冲池 |
+| `src/runtime/program.rs` | 61 | `GpuProgram` / `Kernel` / `Arg` |
+| `src/kernel.rs` | 15 | `KernelInfo` 契约（编译器产出、运行时消费） |
+| `src/host.rs` | 31 | `find_root` / `find_tools` |
+| `src/rrdb.rs` | 387 | GHiSDTMP 版 RRDBNet 推理后端（超分） |
+| `src/pth.rs` | 533 | 纯 Rust 的 `.pth`（zip + pickle）权重读取器 |
+| `src/bin/ghisc.rs` | 1108 | 编译器驱动：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
+| `src/bin/llm.rs` | 2877 | 本地 LLM 推理引擎 `ghisllm`（GGUF Qwen3 8B Q4_K_M） |
+| `src/bin/gemm.rs` | 288 | GEMM 数值校验与基准 `ghisgemm` |
 
 ## 2. 前端
 
@@ -93,7 +105,7 @@ path = <root>/data/ghis_cache/<hash>.hsaco
 命中且非空直接返回；否则调用 `compile_source()`（写临时 `.s` → `llvm-mc` → `ld.lld` →
 读 `.hsaco`），原子 rename 进缓存。编译器版本键变化即整体失效。
 
-## 6. HIP 运行时（`src/ghis.rs` 后半）
+## 6. HIP 运行时（`src/runtime/`）
 
 - 动态加载：`LoadLibraryExW(native\hip\amdhip64_7.dll, LOAD_WITH_ALTERED_SEARCH_PATH)`，
   `GetProcAddress` 取全部入口（`hipInit`、`hipMalloc`、`hipMemcpyAsync`、`hipModuleLoadData`、
