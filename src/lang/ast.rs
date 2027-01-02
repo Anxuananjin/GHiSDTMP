@@ -99,6 +99,19 @@ pub enum Stmt {
         index: Expr,
         mutable: bool,
     },
+    /// `wmma_init(a0, a1, ..., a7)` — gfx1100 only: declare 8 mutable f32
+    /// accumulators in one aligned run of 8 VGPRs, initialised to 0.
+    WmmaInit {
+        names: Vec<String>,
+    },
+    /// `wmma(acc0..7, a0..7, b0..7)` — gfx1100 only: D = A*B + D with the
+    /// RDNA3 `v_wmma_f32_16x16x16_f16` instruction. acc: 8 f32 VGPRs;
+    /// a / b: 8 packed f16x2 VGPRs each (matrix replication included).
+    Wmma {
+        acc: Vec<String>,
+        a: Vec<String>,
+        b: Vec<String>,
+    },
     AssignVar {
         name: String,
         expr: Expr,
@@ -107,6 +120,13 @@ pub enum Stmt {
         buf: String,
         index: Expr,
         value: Expr,
+    },
+    /// `st4(buf, idx, a, b, c, d)`: vector store of 4 words into a shared array
+    /// (one `ds_write_b128` when the sources are a consecutive aligned VGPR run).
+    St4 {
+        buf: String,
+        index: Expr,
+        vals: Vec<Expr>,
     },
     If {
         cond: Expr,

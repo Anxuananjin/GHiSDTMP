@@ -328,7 +328,8 @@ def gen_attn_batch(max_ctx):
     ap("                let row = t * 65")
     ap("                for d in range(64):")
     ap("                    s = dot2(qpk[d], ksh[row + d], s)")
-    ap("                scores[pos] = s")
+    # llama.cpp kq_scale = 1/sqrt(head_dim) = 1/sqrt(128) (Qwen3 attention scaling).
+    ap("                scores[pos] = s * 0.08838834764831845")
     ap("        barrier()")
     ap("    barrier()")
     ap("    let mut mx = 0.0 - 1000000000.0")

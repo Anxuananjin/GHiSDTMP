@@ -73,9 +73,17 @@ struct Cg {
     /// Peephole state: (dst_reg, src_reg) pairs whose `v_lshlrev_b32 vD, 2, vS`
     /// result is still live (invalidated whenever a participating register is written).
     shift_cache: Vec<(u32, u32)>,
+    /// Persistent `value << 2` cache for shared-memory addressing: (src reg, dst reg).
+    /// `shift_cache` is keyed by the destination temp, so it thrashes when a loop
+    /// alternates between two base registers (e.g. A row base and B col base);
+    /// this keeps the byte offset in a dedicated, never-freed register for as long
+    /// as the source register is not rewritten.
+    shift2_live: Vec<(u32, u32)>,
     /// Immutable `let` bindings proven loop-invariant (uniform scalar), keyed by
     /// scope; lets `for i in range(min(16, ncin - ci_base))` use them as bounds.
     uniform_scopes: Vec<HashMap<String, Expr>>,
+    /// Target GPU of the kernel being compiled, normalised (e.g. "gfx1031", "gfx1100").
+    target: String,
 }
 
 fn vreg_num(tok: &str) -> Option<u32> {
@@ -173,6 +181,15 @@ fn stmt_mentions(st: &Stmt, name: &str) -> bool {
         Stmt::VLet { index, names: vars, .. } => {
             expr_mentions(index, name) || vars.iter().any(|v| v == name)
         }
+        Stmt::WmmaInit { names } => names.iter().any(|v| v == name),
+        Stmt::Wmma { acc, a, b } => acc
+            .iter()
+            .chain(a.iter())
+            .chain(b.iter())
+            .any(|v| v == name),
+        Stmt::St4 { index, vals, .. } => {
+            expr_mentions(index, name) || vals.iter().any(|v| expr_mentions(v, name))
+        }
         Stmt::Shared { .. } | Stmt::Barrier | Stmt::Nop => false,
     }
 }
@@ -186,6 +203,11 @@ fn compute_last_use(stmts: &[Stmt]) -> HashMap<String, usize> {
             last.insert(name.clone(), i);
         }
         if let Stmt::VLet { names, .. } = st {
+            for n in names {
+                last.insert(n.clone(), i);
+            }
+        }
+        if let Stmt::WmmaInit { names } = st {
             for n in names {
                 last.insert(n.clone(), i);
             }
@@ -208,6 +230,7 @@ impl Cg {
         kernarg_size: u32,
         shared: HashMap<String, SharedSlot>,
         group_bytes: u32,
+        target: &str,
     ) -> Cg {
         Cg {
             out: String::new(),
@@ -234,7 +257,9 @@ impl Cg {
             vm_uncertain: false,
             var_regs: Vec::new(),
             shift_cache: Vec::new(),
+            shift2_live: Vec::new(),
             uniform_scopes: Vec::new(),
+            target: target.to_string(),
         }
     }
 
@@ -366,6 +391,15 @@ impl Cg {
             Some(i) => (&s[..i], &s[i + 1..]),
             None => (s, ""),
         };
+        // Persistent shift2 cache: any write to the source or the cached result
+        // kills the entry, on every path (including the shift_cache early return).
+        if opcode.starts_with('v') || opcode.starts_with("ds_read") || opcode.starts_with("global_load") {
+            let written = written_vregs(s);
+            if !written.is_empty() {
+                self.shift2_live
+                    .retain(|&(src, dst)| !written.contains(&src) && !written.contains(&dst));
+            }
+        }
         if opcode == "v_lshlrev_b32" {
             let mut it = rest.splitn(2, ',');
             let dst = it.next().unwrap_or("").trim().to_string();
@@ -408,6 +442,26 @@ impl Cg {
             }
         }
         self.emit_line(s);
+    }
+    /// Return a register holding `v{src} << 2` (byte offset for LDS/LDG indexing).
+    /// The result register is allocated once per live source register and never
+    /// freed; the entry is dropped by `line()` as soon as `src` (or the result) is
+    /// written again.  Saves a `v_lshlrev_b32` per load in loops that keep a
+    /// constant element index while only the immediate LDS offset changes.
+    /// Returns (reg, owned).  Only named variables are cached persistently; a
+    /// temporary index gets a fresh register that the caller must release.
+    fn shl2_reg(&mut self, src: u32) -> Result<(u32, bool), String> {
+        if let Some(&(_, d)) = self.shift2_live.iter().find(|(s, _)| *s == src) {
+            return Ok((d, false));
+        }
+        let d = self.alloc_v()?;
+        self.line(&format!("v_lshlrev_b32 v{d}, 2, v{src}"));
+        if self.var_regs.contains(&src) {
+            self.shift2_live.push((src, d));
+            Ok((d, false))
+        } else {
+            Ok((d, true))
+        }
     }
     fn raw(&mut self, s: &str) {
         // Labels / raw directives act as a basic-block boundary for the peephole.
@@ -1478,6 +1532,89 @@ impl Cg {
         (lo, hi)
     }
 
+    /// `st4(buf, idx, a, b, c, d)`: one `ds_write_b128` when the four values are
+    /// already a consecutive aligned VGPR run (e.g. tuples from `ld4`), otherwise
+    /// they are packed into a fresh run with `v_mov_b32` first.
+    fn st4(&mut self, buf: &str, idx_expr: &Expr, vals: &[Expr]) -> Result<(), String> {
+        let slot = self
+            .shared
+            .get(buf)
+            .cloned()
+            .ok_or_else(|| format!("st4 的目标必须是 shared 数组：{buf}"))?;
+        let (base_expr, imm) = match idx_expr {
+            Expr::Bin(BinOp::Add, l, r) => match (lit_of(l), lit_of(r)) {
+                (None, Some((false, c))) => (&**l, c),
+                (Some((false, c)), None) => (&**r, c),
+                _ => (idx_expr, 0),
+            },
+            _ => (idx_expr, 0),
+        };
+        let byte_off = slot.offset + imm * 4;
+        if byte_off + 12 > 65532 {
+            return Err(format!("{buf} 的共享内存偏移超出 LDS 立即数范围"));
+        }
+        let idx = self.expr(base_expr)?;
+        if idx.ty != Ty::U32 {
+            self.free_v(idx.reg);
+            return Err(format!("缓冲区 {buf} 的下标必须是 u32"));
+        }
+        let want = Self::elem_ty(&slot.elem);
+        let mut regs: Vec<u32> = Vec::with_capacity(4);
+        for v in vals {
+            let r = self.expr(v)?;
+            if r.ty != want {
+                self.free_v(r.reg);
+                self.free_v(idx.reg);
+                for q in regs {
+                    self.free_v(q);
+                }
+                return Err(format!(
+                    "写入 {buf} 的类型不匹配：期望 {}，得到 {}",
+                    want.name(),
+                    r.ty.name()
+                ));
+            }
+            regs.push(r.reg);
+        }
+        self.use_regs(&[idx.reg]);
+        for r in regs.iter() {
+            self.use_regs(&[*r]);
+        }
+        let consecutive = regs[0] % 4 == 0
+            && regs[1] == regs[0] + 1
+            && regs[2] == regs[0] + 2
+            && regs[3] == regs[0] + 3;
+        let mut packed: Option<u32> = None;
+        let data = if consecutive {
+            regs[0]
+        } else {
+            let b = self.alloc_v_run(4, 4)?;
+            for k in 0..4u32 {
+                self.line(&format!("v_mov_b32 v{}, v{}", b + k, regs[k as usize]));
+            }
+            packed = Some(b);
+            b
+        };
+        let (off, off_owned) = self.shl2_reg(idx.reg)?;
+        self.line(&format!(
+            "ds_write_b128 v{off}, v[{data}:{}] offset:{byte_off}",
+            data + 3
+        ));
+        if off_owned {
+            self.free_v(off);
+        }
+        self.free_v(idx.reg);
+        for r in regs {
+            self.free_v(r);
+        }
+        if let Some(b) = packed {
+            for k in 0..4u32 {
+                self.free_v(b + k);
+            }
+        }
+        Ok(())
+    }
+
     fn store(&mut self, buf: &str, idx_expr: &Expr, val_expr: &Expr) -> Result<(), String> {
         // Shared-memory immediate offset folding: `shared_arr[base + const]` becomes
         // `ds_write_b32 vOff, vVal, offset:slot+const*4`.
@@ -2175,8 +2312,8 @@ impl Cg {
                     mutable,
                 } => {
                     let width = names.len() as u32;
-                    if width != 2 && width != 4 {
-                        return Err("向量载入需要 2 或 4 个目标变量".to_string());
+                    if width != 2 && width != 4 && width != 8 {
+                        return Err("向量载入需要 2 / 4 / 8 个目标变量".to_string());
                     }
                     // Global (pointer) vector load: let (a,b,c,d) = ld4(gbuf, idx).
                     // idx must be 4-word (16-byte) aligned for width 4 (hardware requirement).
@@ -2192,7 +2329,7 @@ impl Cg {
                                 },
                                 _ => (index, 0),
                             };
-                            if imm * 4 > 2044 {
+                            if imm * 4 + (width as u32).saturating_sub(4) * 4 > 2044 {
                                 return Err(format!("{buf} 的全局偏移超出全局 load 立即数范围"));
                             }
                             if imm % width != 0 {
@@ -2208,18 +2345,30 @@ impl Cg {
                             self.use_regs(&[idx.reg]);
                             self.line(&format!("v_lshlrev_b32 v{off}, 2, v{}", idx.reg));
                             let (lo, hi) = self.global_addr(base_lo, base_hi, off, idx.reg);
-                            if width == 4 {
+                            if width == 8 {
                                 self.line(&format!(
                                     "global_load_dwordx4 v[{base_reg}:{}], v[{lo}:{hi}], off offset:{}",
                                     base_reg + 3, imm * 4
                                 ));
+                                self.line(&format!(
+                                    "global_load_dwordx4 v[{}:{}], v[{lo}:{hi}], off offset:{}",
+                                    base_reg + 4, base_reg + 7, imm * 4 + 16
+                                ));
+                                self.pending_vm.push(base_reg | (4 << 16));
+                                self.pending_vm.push((base_reg + 4) | (4 << 16));
+                            } else if width == 4 {
+                                self.line(&format!(
+                                    "global_load_dwordx4 v[{base_reg}:{}], v[{lo}:{hi}], off offset:{}",
+                                    base_reg + 3, imm * 4
+                                ));
+                                self.pending_vm.push(base_reg | (width << 16));
                             } else {
                                 self.line(&format!(
                                     "global_load_dwordx2 v[{base_reg}:{}], v[{lo}:{hi}], off offset:{}",
                                     base_reg + 1, imm * 4
                                 ));
+                                self.pending_vm.push(base_reg | (width << 16));
                             }
-                            self.pending_vm.push(base_reg | (width << 16));
                             self.free_v(lo);
                             self.free_v(hi);
                             self.free_v(off);
@@ -2261,7 +2410,7 @@ impl Cg {
                         _ => (index, 0),
                     };
                     let byte_off = slot.offset + imm * 4;
-                    if byte_off > 65532 {
+                    if byte_off + (width as u32).saturating_sub(4) * 4 > 65532 {
                         return Err(format!("{buf} 的共享内存偏移超出 LDS 立即数范围"));
                     }
                     let idx = self.expr(idx_expr)?;
@@ -2270,23 +2419,36 @@ impl Cg {
                         return Err(format!("缓冲区 {buf} 的下标必须是 u32"));
                     }
                     let base_reg = self.alloc_v_run(width, width)?;
-                    let off = self.alloc_v()?;
                     self.use_regs(&[idx.reg]);
-                    self.line(&format!("v_lshlrev_b32 v{off}, 2, v{}", idx.reg));
+                    let (off, off_owned) = self.shl2_reg(idx.reg)?;
                     self.free_v(idx.reg);
-                    if width == 4 {
+                    if width == 8 {
                         self.line(&format!(
                             "ds_read_b128 v[{base_reg}:{}], v{off} offset:{byte_off}",
                             base_reg + 3
                         ));
+                        self.line(&format!(
+                            "ds_read_b128 v[{}:{}], v{off} offset:{}",
+                            base_reg + 4, base_reg + 7, byte_off + 16
+                        ));
+                        self.lds_push(base_reg, 4);
+                        self.lds_push(base_reg + 4, 4);
+                    } else if width == 4 {
+                        self.line(&format!(
+                            "ds_read_b128 v[{base_reg}:{}], v{off} offset:{byte_off}",
+                            base_reg + 3
+                        ));
+                        self.lds_push(base_reg, width);
                     } else {
                         self.line(&format!(
                             "ds_read_b64 v[{base_reg}:{}], v{off} offset:{byte_off}",
                             base_reg + 1
                         ));
+                        self.lds_push(base_reg, width);
                     }
-                    self.free_v(off);
-                    self.lds_push(base_reg, width);
+                    if off_owned {
+                        self.free_v(off);
+                    }
                     let ty = Self::elem_ty(&slot.elem);
                     {
                         let scope = self.scopes.last_mut().unwrap();
@@ -2307,6 +2469,120 @@ impl Cg {
                             );
                         }
                     }
+                    }
+                }
+                Stmt::WmmaInit { names } => {
+                    if self.target != "gfx1100" {
+                        return Err(format!(
+                            "wmma_init 只在 gfx1100 目标可用（当前 {})",
+                            self.target
+                        ));
+                    }
+                    let base = self.alloc_v_run(8, 8)?;
+                    for k in 0..8u32 {
+                        self.line(&format!("v_mov_b32 v{}, 0", base + k));
+                    }
+                    let scope = self.scopes.last_mut().unwrap();
+                    for (k, n) in names.iter().enumerate() {
+                        if scope.contains_key(n) {
+                            return Err(format!("同一作用域内重复定义变量 {n}"));
+                        }
+                        self.var_regs.push(base + k as u32);
+                        scope.insert(
+                            n.clone(),
+                            Var {
+                                reg: base + k as u32,
+                                ty: Ty::F32,
+                                mutable: true,
+                            },
+                        );
+                    }
+                }
+                Stmt::Wmma { acc, a, b } => {
+                    if self.target != "gfx1100" {
+                        return Err(format!(
+                            "wmma 只在 gfx1100 目标可用（当前 {})",
+                            self.target
+                        ));
+                    }
+                    // acc must be the contiguous 8-VGPR run from wmma_init.
+                    let mut acc_regs = Vec::with_capacity(8);
+                    for n in acc {
+                        let v = self
+                            .lookup_local(n)
+                            .ok_or_else(|| format!("wmma 的累加器变量未定义：{n}"))?;
+                        if v.ty != Ty::F32 {
+                            return Err(format!("wmma 的累加器 {n} 必须是 f32"));
+                        }
+                        acc_regs.push(v.reg);
+                    }
+                    for i in 1..8 {
+                        if acc_regs[i] != acc_regs[0] + i as u32 {
+                            return Err(
+                                "wmma 的累加器必须是 wmma_init 分配的一组连续 8 个 VGPR".to_string()
+                            );
+                        }
+                    }
+                    // a / b: 8 variables each (packed f16x2 u32). A consecutive run is
+                    // used directly; scattered variables are copied to an aligned temp run.
+                    let mut temps: Vec<u32> = Vec::new();
+                    let mut gather = |cg: &mut Cg, names: &[String], what: &str| -> Result<u32, String> {
+                        let mut regs = Vec::with_capacity(8);
+                        for n in names {
+                            let v = cg
+                                .lookup_local(n)
+                                .ok_or_else(|| format!("wmma 的 {what} 变量未定义：{n}"))?;
+                            if v.ty != Ty::U32 {
+                                return Err(format!(
+                                    "wmma 的 {what} 变量 {n} 必须是 u32（打包 f16x2）"
+                                ));
+                            }
+                            regs.push(v.reg);
+                        }
+                        cg.use_regs(&regs);
+                        let contiguous = (1..8).all(|i| regs[i] == regs[0] + i as u32);
+                        if contiguous {
+                            Ok(regs[0])
+                        } else {
+                            let tmp = cg.alloc_v_run(8, 8)?;
+                            for i in 0..8u32 {
+                                cg.line(&format!("v_mov_b32 v{}, v{}", tmp + i, regs[i as usize]));
+                            }
+                            Ok(tmp)
+                        }
+                    };
+                    let a_base = gather(self, a, "a")?;
+                    let a_temp = !(1..8).all(|i| {
+                        self.lookup_local(&a[i]).map(|v| v.reg) == Some(a_base + i as u32)
+                    });
+                    if a_temp {
+                        for i in 0..8u32 {
+                            temps.push(a_base + i);
+                        }
+                    }
+                    let b_base = gather(self, b, "b")?;
+                    let b_temp = !(1..8).all(|i| {
+                        self.lookup_local(&b[i]).map(|v| v.reg) == Some(b_base + i as u32)
+                    });
+                    if b_temp {
+                        for i in 0..8u32 {
+                            temps.push(b_base + i);
+                        }
+                    }
+                    self.use_regs(&acc_regs);
+                    self.line(&format!(
+                        "v_wmma_f32_16x16x16_f16 v[{}:{}], v[{}:{}], v[{}:{}], v[{}:{}]",
+                        acc_regs[0],
+                        acc_regs[0] + 7,
+                        a_base,
+                        a_base + 7,
+                        b_base,
+                        b_base + 7,
+                        acc_regs[0],
+                        acc_regs[0] + 7
+                    ));
+                    for r in temps {
+                        self.free_v(r);
                     }
                 }
                 Stmt::AssignVar { name, expr } => {
@@ -2429,6 +2705,9 @@ impl Cg {
                 Stmt::Store { buf, index, value } => {
                     self.store(buf, index, value)?;
                 }
+                Stmt::St4 { buf, index, vals } => {
+                    self.st4(buf, index, vals)?;
+                }
                 Stmt::If {
                     cond,
                     then_body,
@@ -2548,9 +2827,14 @@ pub(crate) fn compile_kernel(k: &KernelDef) -> Result<CompiledKernel, String> {
     {
         return Err(format!("非法 kernel 名称 {name}"));
     }
-    if k.attrs.target != "gfx1031" && k.attrs.target != "amdgcn-amd-amdhsa--gfx1031" {
+    let target = k
+        .attrs
+        .target
+        .trim_start_matches("amdgcn-amd-amdhsa--")
+        .to_string();
+    if target != "gfx1031" && target != "gfx1100" {
         return Err(format!(
-            "GHiSDTMP 当前只支持 gfx1031（RX 6700 XT），遇到 {}",
+            "GHiSDTMP 只支持 gfx1031（RX 6700 XT）与 gfx1100（WMMA，RDNA3），遇到 {}",
             k.attrs.target
         ));
     }
@@ -2616,7 +2900,7 @@ pub(crate) fn compile_kernel(k: &KernelDef) -> Result<CompiledKernel, String> {
         }
     }
 
-    let mut cg = Cg::new(wg, pdesc.clone(), kernarg_size, shared, group_bytes);
+    let mut cg = Cg::new(wg, pdesc.clone(), kernarg_size, shared, group_bytes, &target);
 
     // ---- prologue: parameter loads ----
     let mut s_cursor = 9u32;
@@ -2686,6 +2970,48 @@ pub(crate) fn compile_kernel(k: &KernelDef) -> Result<CompiledKernel, String> {
     kd.push_str(&format!("\t\t.amdhsa_group_segment_fixed_size {group_bytes}\n"));
     kd.push_str("\t\t.amdhsa_private_segment_fixed_size 0\n");
     kd.push_str(&format!("\t\t.amdhsa_kernarg_size {kernarg_size}\n"));
+    if target == "gfx1100" {
+        // RDNA3 kernel descriptor: no private segment buffer (architected flat
+        // scratch), kernarg pointer at s[4:5] via dispatch_ptr (s0:1) + queue_ptr
+        // (s2:3) so the register layout matches the gfx1031 prologue; workgroup ids
+        // land in s6..s8, workitem id in v0..v2.
+        kd.push_str("\t\t.amdhsa_user_sgpr_count 6\n");
+        kd.push_str("\t\t.amdhsa_user_sgpr_dispatch_ptr 1\n");
+        kd.push_str("\t\t.amdhsa_user_sgpr_queue_ptr 1\n");
+        kd.push_str("\t\t.amdhsa_user_sgpr_kernarg_segment_ptr 1\n");
+        kd.push_str("\t\t.amdhsa_user_sgpr_dispatch_id 0\n");
+        kd.push_str("\t\t.amdhsa_user_sgpr_private_segment_size 0\n");
+        kd.push_str("\t\t.amdhsa_wavefront_size32 1\n");
+        kd.push_str("\t\t.amdhsa_uses_dynamic_stack 0\n");
+        kd.push_str("\t\t.amdhsa_enable_private_segment 0\n");
+        kd.push_str("\t\t.amdhsa_system_sgpr_workgroup_id_x 1\n");
+        kd.push_str("\t\t.amdhsa_system_sgpr_workgroup_id_y 1\n");
+        kd.push_str("\t\t.amdhsa_system_sgpr_workgroup_id_z 1\n");
+        kd.push_str("\t\t.amdhsa_system_sgpr_workgroup_info 0\n");
+        kd.push_str("\t\t.amdhsa_system_vgpr_workitem_id 2\n");
+        kd.push_str(&format!("\t\t.amdhsa_next_free_vgpr {vg_count}\n"));
+        kd.push_str(&format!("\t\t.amdhsa_next_free_sgpr {sg_count}\n"));
+        kd.push_str("\t\t.amdhsa_reserve_vcc 1\n");
+        kd.push_str("\t\t.amdhsa_float_round_mode_32 0\n");
+        kd.push_str("\t\t.amdhsa_float_round_mode_16_64 0\n");
+        kd.push_str("\t\t.amdhsa_float_denorm_mode_32 3\n");
+        kd.push_str("\t\t.amdhsa_float_denorm_mode_16_64 3\n");
+        kd.push_str("\t\t.amdhsa_dx10_clamp 1\n");
+        kd.push_str("\t\t.amdhsa_ieee_mode 1\n");
+        kd.push_str("\t\t.amdhsa_fp16_overflow 0\n");
+        kd.push_str("\t\t.amdhsa_workgroup_processor_mode 1\n");
+        kd.push_str("\t\t.amdhsa_memory_ordered 1\n");
+        kd.push_str("\t\t.amdhsa_forward_progress 1\n");
+        kd.push_str("\t\t.amdhsa_shared_vgpr_count 0\n");
+        kd.push_str("\t\t.amdhsa_inst_pref_size 2\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_ieee_invalid_op 0\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_denorm_src 0\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_ieee_div_zero 0\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_ieee_overflow 0\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_ieee_underflow 0\n");
+        kd.push_str("\t\t.amdhsa_exception_fp_ieee_inexact 0\n");
+        kd.push_str("\t\t.amdhsa_exception_int_div_zero 0\n");
+    } else {
     kd.push_str("\t\t.amdhsa_user_sgpr_count 6\n");
     kd.push_str("\t\t.amdhsa_user_sgpr_private_segment_buffer 1\n");
     kd.push_str("\t\t.amdhsa_user_sgpr_dispatch_ptr 0\n");
@@ -2724,6 +3050,7 @@ pub(crate) fn compile_kernel(k: &KernelDef) -> Result<CompiledKernel, String> {
     kd.push_str("\t\t.amdhsa_exception_fp_ieee_underflow 0\n");
     kd.push_str("\t\t.amdhsa_exception_fp_ieee_inexact 0\n");
     kd.push_str("\t\t.amdhsa_exception_int_div_zero 0\n");
+    }
     kd.push_str("\t.end_amdhsa_kernel\n");
     kd.push_str("\t.text\n");
     kd.push_str(&format!("\t.set .L{name}.num_vgpr, {vg_count}\n"));

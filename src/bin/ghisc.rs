@@ -123,6 +123,30 @@ fn cmd_info(args: &[String]) -> i32 {
                     k.name, k.workgroup.0, k.workgroup.1, k.workgroup.2, k.kernarg_size, k.group_bytes
                 );
             }
+            // Resource summary parsed from the kernel descriptor (informational).
+            let mut vgpr = 0u32;
+            let mut sgpr = 0u32;
+            for line in c.assembly.lines() {
+                let t = line.trim();
+                if let Some(v) = t.strip_prefix(".amdhsa_next_free_vgpr ") {
+                    if let Ok(n) = v.trim().parse::<u32>() { vgpr = vgpr.max(n); }
+                }
+                if let Some(v) = t.strip_prefix(".amdhsa_next_free_sgpr ") {
+                    if let Ok(n) = v.trim().parse::<u32>() { sgpr = sgpr.max(n); }
+                }
+            }
+            let shared = c.kernels.iter().map(|k| k.group_bytes).max().unwrap_or(0);
+            // gfx1100 occupancy estimate: 512 VGPR per SIMD, 16 waves/SIMD max; LDS 128 KB per WGP.
+            let waves_vgpr = if vgpr > 0 { (512 / vgpr).min(16) } else { 16 };
+            let (wx, wy, wz) = c.kernels.first().map(|k| k.workgroup).unwrap_or((1, 1, 1));
+            let wg = (wx * wy * wz).max(32);
+            let waves = wg / 32;
+            let wgs_lds = if shared > 0 { (131072 / shared).max(0) } else { 64 };
+            let waves_lds = (wgs_lds * waves) / 4;
+            let occ = waves_vgpr.min(waves_lds).min(16);
+            println!(
+                "; resources: vgpr={vgpr} sgpr={sgpr} shared={shared}B (LDS/workgroup) waves/wg={waves} gfx1100_est: waves/SIMD={occ} (vgpr-limit={waves_vgpr}, lds-limit={waves_lds}, of 16)"
+            );
             print!("{}", c.assembly);
             0
         }

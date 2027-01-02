@@ -84,6 +84,7 @@ pub(crate) struct Hip {
     ) -> HipError,
     pub(crate) sync: unsafe extern "system" fn() -> HipError,
     pub(crate) err_str: unsafe extern "system" fn(HipError) -> *const i8,
+    pub(crate) get_props: unsafe extern "system" fn(*mut std::ffi::c_void, i32) -> HipError,
     pub(crate) stream_begin_capture: unsafe extern "system" fn(HipHandle, i32) -> HipError,
     pub(crate) stream_end_capture: unsafe extern "system" fn(HipHandle, *mut HipHandle) -> HipError,
     pub(crate) graph_instantiate: unsafe extern "system" fn(*mut HipHandle, HipHandle, u64) -> HipError,
@@ -163,6 +164,7 @@ impl Gpu {
             launch: p!("hipModuleLaunchKernel", unsafe extern "system" fn(HipHandle, u32, u32, u32, u32, u32, u32, u32, HipHandle, *mut HipHandle, *mut HipHandle) -> HipError),
             sync: p!("hipDeviceSynchronize", unsafe extern "system" fn() -> HipError),
             err_str: p!("hipGetErrorString", unsafe extern "system" fn(HipError) -> *const i8),
+            get_props: p!("hipGetDevicePropertiesR0600", unsafe extern "system" fn(*mut std::ffi::c_void, i32) -> HipError),
             stream_begin_capture: p!("hipStreamBeginCapture", unsafe extern "system" fn(HipHandle, i32) -> HipError),
             stream_end_capture: p!("hipStreamEndCapture", unsafe extern "system" fn(HipHandle, *mut HipHandle) -> HipError),
             graph_instantiate: p!("hipGraphInstantiateWithFlags", unsafe extern "system" fn(*mut HipHandle, HipHandle, u64) -> HipError),
@@ -203,12 +205,43 @@ impl Gpu {
     }
 
     pub fn device_name(&self) -> String {
-        // HIP runtime exposes the marketing name via hipGetDeviceProperties, but the
-        // stream priority is what matters here; report the API identity instead.
         format!(
-            "AMD HIP (gfx1031, 最高优先级流 priority={})",
+            "AMD HIP ({}, 最高优先级流 priority={})",
+            self.device_arch(),
             self.priority
         )
+    }
+
+    /// Target GPU architecture of device 0, e.g. "gfx1031", "gfx1100".
+    ///
+    /// Reads `hipGetDevicePropertiesR0600` into an opaque buffer and scans it for
+    /// the `gcnArchName` string ("gfx1xxx[:feature]"), which avoids hard-coding
+    /// the (version-dependent) hipDeviceProp_t layout.
+    pub fn device_arch(&self) -> String {
+        let mut buf = vec![0u8; 8192];
+        let rc = unsafe {
+            (self.hip.get_props)(buf.as_mut_ptr() as *mut std::ffi::c_void, 0)
+        };
+        if rc != 0 {
+            return "unknown".to_string();
+        }
+        for i in 0..buf.len().saturating_sub(3) {
+            if &buf[i..i + 3] == b"gfx" {
+                let end = buf[i..].iter().position(|&c| c == 0).unwrap_or(0) + i;
+                let s = String::from_utf8_lossy(&buf[i..end]);
+                let s = s.split(':').next().unwrap_or("").to_string();
+                if s.len() >= 6 && s[3..].chars().all(|c| c.is_ascii_digit() || c.is_ascii_hexdigit()) {
+                    return s;
+                }
+            }
+        }
+        "unknown".to_string()
+    }
+
+    /// True only for gfx1100 (RDNA3, WMMA). gfx1101/1102/1103/1150 etc. are NOT
+    /// included: the WMMA kernels are enabled per measured architecture.
+    pub fn is_gfx1100(&self) -> bool {
+        self.device_arch() == "gfx1100"
     }
 
     pub fn alloc(self_arc: &'static Gpu, bytes: usize) -> Result<GpuBuffer, String> {

@@ -32,7 +32,7 @@ fn attn_batch(q: ptr<f32>, cache: ptr<u32>, out: ptr<f32>, kbase: u32, vbase: u3
                 let row = t * 65
                 for d in range(64):
                     s = dot2(qpk[d], ksh[row + d], s)
-                scores[pos] = s
+                scores[pos] = s * 0.08838834764831845
         barrier()
     barrier()
     let mut mx = 0.0 - 1000000000.0

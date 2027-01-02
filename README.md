@@ -16,7 +16,7 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | Item | Value |
 |---|---|
 | Name | GHiSDTMP |
-| Version | **V0.0.2** |
+| Version | **V0.0.3-beta** |
 | Author | **Linanxuanjin** |
 | Architect | **Turlstaller** |
 | Compiler engineer | **qingyu** |
@@ -120,11 +120,25 @@ See `docs/GHiSDTMP-使用手册.md` (language reference, host API, kernel catalo
 |---|---|
 | LLM decode (DeepSeek R1 0528 Qwen3 8B Q4_K_M, HIP Graph) | ~48–49 tok/s (20.4–21.0 ms/token) |
 | LLM batch prefill (86-token prompt, 8-token batch) | **123.6 tok/s** (46.9 tok/s with batch off) |
-| FP32 SGEMM (`sgemm_128x128x16_t16x8_v5`, 4096³) | **10.76 TFLOP/s** |
-| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`, 4096³) | **20.28 TFLOP/s** |
-| FP32 / FP16 peak microbenchmarks | 12.36 / 24.89 TFLOP/s |
+| FP32 SGEMM (`sgemm_128x128x16_t16x8_v5`, 4096³) | **11.32 TFLOP/s** |
+| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`, 4096³) | **21.71 TFLOP/s** |
+| FP32 / FP16 peak microbenchmarks | 12.52 / 25.26 TFLOP/s |
 
-Details: `docs/GHiSDTMP-性能报告.md` (English + 中文).
+Backend comparison (same GGUF, greedy, 2027-01-02; see `docs/GHiSDTMP-性能报告.md` §2.5):
+
+| Backend | Decode (tok/s) | Prefill (tok/s) |
+|---|---|---|
+| Ollama 0.40.23 — Vulkan | 54.6 | 487.9 (883-token prompt) |
+| Native ROCm (Ollama `rocm_v7_1` / HIP SDK 7.2.1) | unavailable on gfx1031 | unavailable on gfx1031 |
+| **GhiSDTMP v0.0.3-beta** | 45.1 end-to-end / 47.6 pure forward | 93.4 (881-token prompt) |
+
+![LLM backend comparison](docs/charts/perf_v0.0.3_llm_backends.png)
+
+![Ghi GEMM vs peak](docs/charts/perf_v0.0.3_gemm.png)
+
+Native ROCm could not be loaded on this gfx1031 card (`no ROCm-capable device is detected`; HIP SDK
+`hipInfo.exe` and the ROCm `llama-server.exe` both exit `0xC0000005`), so it is drawn as unavailable.
+Charts: `tools/make_perf_chart.py`. Details: `docs/GHiSDTMP-性能报告.md` (English + 中文).
 ## License
 
 MITNC-1.0 (MIT + NO CLAUDE License); see `LICENSE` for the full text.
@@ -148,7 +162,7 @@ original license.
 | 项目 | 内容 |
 |---|---|
 | 名称 | GHiSDTMP |
-| 版本 | **V0.0.2** |
+| 版本 | **V0.0.3-beta** |
 | 作者 | **Linanxuanjin** |
 | 架构师 | **Turlstaller** |
 | 编译师 | **qingyu** |
@@ -244,10 +258,24 @@ file.Ghisprog
 |---|---|
 | LLM decode（DeepSeek R1 0528 Qwen3 8B Q4_K_M，HIP Graph） | ~48–49 tok/s（20.4–21.0 ms/token） |
 | LLM 批量 prefill（86 token prompt，8 token 一批） | **123.6 tok/s**（关闭批处理 46.9 tok/s） |
-| FP32 SGEMM（`sgemm_128x128x16_t16x8_v5`，4096³） | **10.76 TFLOP/s** |
-| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`，4096³） | **20.28 TFLOP/s** |
-| FP32 / FP16 峰值微基准 | 12.36 / 24.89 TFLOP/s |
+| FP32 SGEMM（`sgemm_128x128x16_t16x8_v5`，4096³） | **11.32 TFLOP/s** |
+| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`，4096³） | **21.71 TFLOP/s** |
+| FP32 / FP16 峰值微基准 | 12.52 / 25.26 TFLOP/s |
 
+后端对比（同一 GGUF，贪心，2027-01-02；详见 `docs/GHiSDTMP-性能报告.md` §2.5）：
+
+| 后端 | Decode（tok/s） | Prefill（tok/s） |
+|---|---|---|
+| Ollama 0.40.23 — Vulkan | 54.6 | 487.9（883 token 提示） |
+| 原生 ROCm（Ollama `rocm_v7_1` / HIP SDK 7.2.1） | gfx1031 上不可用 | gfx1031 上不可用 |
+| **GhiSDTMP v0.0.3-beta** | 45.1 端到端 / 47.6 纯前向 | 93.4（881 token 提示） |
+
+![LLM 后端对比](docs/charts/perf_v0.0.3_llm_backends.png)
+
+![Ghi GEMM 对比峰值](docs/charts/perf_v0.0.3_gemm.png)
+
+原生 ROCm 在本机 gfx1031 上无法加载设备（`no ROCm-capable device is detected`；HIP SDK `hipInfo.exe`
+与 ROCm `llama-server.exe` 均以 `0xC0000005` 退出），因此图中标为不可用而非 0。图表由 `tools/make_perf_chart.py` 生成。
 详见 `docs/GHiSDTMP-性能报告.md`（英文 + 中文）。
 ### 许可
 

@@ -107,14 +107,8 @@ fn sgemm_128x128x16_t8x8_v5(a: ptr<f32>, b: ptr<f32>, c: ptr<f32>, m: u32, n: u3
     as_[ash1 + 132] = p1_1
     as_[ash1 + 264] = p2_1
     as_[ash1 + 396] = p3_1
-    bs_[bsh0 + 0] = q0_0
-    bs_[bsh0 + 1] = q1_0
-    bs_[bsh0 + 2] = q2_0
-    bs_[bsh0 + 3] = q3_0
-    bs_[bsh1 + 0] = q0_1
-    bs_[bsh1 + 1] = q1_1
-    bs_[bsh1 + 2] = q2_1
-    bs_[bsh1 + 3] = q3_1
+    st4(bs_, bsh0, q0_0, q1_0, q2_0, q3_0)
+    st4(bs_, bsh1, q0_1, q1_1, q2_1, q3_1)
     barrier()
     for kt in range(k >> 4):
         let knext = min((kt + 1) * 16, k - 16)
@@ -1220,14 +1214,8 @@ fn sgemm_128x128x16_t8x8_v5(a: ptr<f32>, b: ptr<f32>, c: ptr<f32>, m: u32, n: u3
         as_[ash1 + 132] = a1_1
         as_[ash1 + 264] = a2_1
         as_[ash1 + 396] = a3_1
-        bs_[bsh0 + 0] = b0_0
-        bs_[bsh0 + 1] = b1_0
-        bs_[bsh0 + 2] = b2_0
-        bs_[bsh0 + 3] = b3_0
-        bs_[bsh1 + 0] = b0_1
-        bs_[bsh1 + 1] = b1_1
-        bs_[bsh1 + 2] = b2_1
-        bs_[bsh1 + 3] = b3_1
+        st4(bs_, bsh0, b0_0, b1_0, b2_0, b3_0)
+        st4(bs_, bsh1, b0_1, b1_1, b2_1, b3_1)
         barrier()
     c[(bm + ar + 0) * n + bn + bc0 + 0] = acc00
     c[(bm + ar + 0) * n + bn + bc0 + 1] = acc01

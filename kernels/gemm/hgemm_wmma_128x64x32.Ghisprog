@@ -1,0 +1,236 @@
+# GHiSDTMP gfx1100 WMMA FP16 GEMM 128x64x32: RDNA3 v_wmma_f32_16x16x16_f16.
+# workgroup 256 (8 waves): wave grid 4x2; wave tile 32x32 = 2x2 WMMA tiles.
+# Double-buffered LDS (A row-major, B column-major so each B fragment is one ld8),
+# global ld4 prefetch of the next k tile, one barrier per k tile, ld8 fragments double-buffered.
+# Input packing: a [m, k/2] u32 f16x2 along k; b [k/2, n] u32 f16x2 along k; c [m, n] f32.
+#[workgroup(256, 1, 1)]
+#[target(gfx1100)]
+fn hgemm_wmma_128x64x32(a: ptr<u32>, b: ptr<u32>, c: ptr<f32>, m: u32, n: u32, k: u32):
+    shared as_: [u32; 4096]
+    shared bs_: [u32; 2048]
+    let tid = lid.x
+    let w = tid >> 5
+    let lane = tid & 31
+    let lr = lane & 15
+    let half = lane >> 4
+    let bm = wid.y * 128
+    let bn = wid.x * 64
+    let wm = w & 3
+    let wn = w >> 2
+    let k2 = k >> 1
+    let cA0 = tid + 0
+    let rowA0 = cA0 >> 2
+    let qA0 = cA0 & 3
+    let arow0 = (bm + rowA0) * k2 + qA0 * 4
+    let ash0 = rowA0 * 16 + qA0 * 4
+    let cA1 = tid + 256
+    let rowA1 = cA1 >> 2
+    let qA1 = cA1 & 3
+    let arow1 = (bm + rowA1) * k2 + qA1 * 4
+    let ash1 = rowA1 * 16 + qA1 * 4
+    let cB0 = tid + 0
+    let pB0 = cB0 >> 4
+    let cqB0 = cB0 & 15
+    let brow0 = pB0 * n + bn + cqB0 * 4
+    let bsc0 = cqB0 * 4
+    let arowm0 = (wm * 32 + 0 + lr) * 16
+    let arowm1 = (wm * 32 + 16 + lr) * 16
+    let bcoln0 = (wn * 32 + 0 + lr) * 16
+    let bcoln1 = (wn * 32 + 16 + lr) * 16
+    wmma_init(d00_0, d00_1, d00_2, d00_3, d00_4, d00_5, d00_6, d00_7)
+    wmma_init(d01_0, d01_1, d01_2, d01_3, d01_4, d01_5, d01_6, d01_7)
+    wmma_init(d10_0, d10_1, d10_2, d10_3, d10_4, d10_5, d10_6, d10_7)
+    wmma_init(d11_0, d11_1, d11_2, d11_3, d11_4, d11_5, d11_6, d11_7)
+    # prologue: tile 0 -> LDS buffer 0
+    let (qa0_0, qa0_1, qa0_2, qa0_3) = ld4(a, arow0)
+    let (qa1_0, qa1_1, qa1_2, qa1_3) = ld4(a, arow1)
+    let (qb0_0, qb0_1, qb0_2, qb0_3) = ld4(b, brow0)
+    as_[ash0 + 0] = qa0_0
+    as_[ash0 + 1] = qa0_1
+    as_[ash0 + 2] = qa0_2
+    as_[ash0 + 3] = qa0_3
+    as_[ash1 + 0] = qa1_0
+    as_[ash1 + 1] = qa1_1
+    as_[ash1 + 2] = qa1_2
+    as_[ash1 + 3] = qa1_3
+    bs_[(bsc0 + 3) * 16 + pB0] = qb0_3
+    barrier()
+    for kt in range(k >> 5):
+        let buf = kt & 1
+        let knext = min((kt + 1) * 16, k2 - 16)
+        # prefetch next k tile (global -> registers)
+        let (pa0_0, pa0_1, pa0_2, pa0_3) = ld4(a, arow0 + knext)
+        let (pa1_0, pa1_1, pa1_2, pa1_3) = ld4(a, arow1 + knext)
+        let (pb0_0, pb0_1, pb0_2, pb0_3) = ld4(b, brow0 + knext * n)
+        # fragment base addresses (hoisted)
+        let abuf = buf * 2048
+        let bbuf = buf * 1024
+        let abA0 = abuf + arowm0
+        let abA1 = abuf + arowm1
+        let abB0 = bbuf + bcoln0
+        let abB1 = bbuf + bcoln1
+        let (fa0_0_0, fa0_0_1, fa0_0_2, fa0_0_3, fa0_0_4, fa0_0_5, fa0_0_6, fa0_0_7) = ld8(as_, abA0)
+        let (fa1_0_0, fa1_0_1, fa1_0_2, fa1_0_3, fa1_0_4, fa1_0_5, fa1_0_6, fa1_0_7) = ld8(as_, abA1)
+        let (fb0_0_0, fb0_0_1, fb0_0_2, fb0_0_3, fb0_0_4, fb0_0_5, fb0_0_6, fb0_0_7) = ld8(bs_, abB0)
+        let (fb1_0_0, fb1_0_1, fb1_0_2, fb1_0_3, fb1_0_4, fb1_0_5, fb1_0_6, fb1_0_7) = ld8(bs_, abB1)
+        let (fa0_1_0, fa0_1_1, fa0_1_2, fa0_1_3, fa0_1_4, fa0_1_5, fa0_1_6, fa0_1_7) = ld8(as_, abA0 + 8)
+        let (fa1_1_0, fa1_1_1, fa1_1_2, fa1_1_3, fa1_1_4, fa1_1_5, fa1_1_6, fa1_1_7) = ld8(as_, abA1 + 8)
+        let (fb0_1_0, fb0_1_1, fb0_1_2, fb0_1_3, fb0_1_4, fb0_1_5, fb0_1_6, fb0_1_7) = ld8(bs_, abB0 + 8)
+        let (fb1_1_0, fb1_1_1, fb1_1_2, fb1_1_3, fb1_1_4, fb1_1_5, fb1_1_6, fb1_1_7) = ld8(bs_, abB1 + 8)
+        wmma(d00_0, d00_1, d00_2, d00_3, d00_4, d00_5, d00_6, d00_7, fa0_0_0, fa0_0_1, fa0_0_2, fa0_0_3, fa0_0_4, fa0_0_5, fa0_0_6, fa0_0_7, fb0_0_0, fb0_0_1, fb0_0_2, fb0_0_3, fb0_0_4, fb0_0_5, fb0_0_6, fb0_0_7)
+        wmma(d01_0, d01_1, d01_2, d01_3, d01_4, d01_5, d01_6, d01_7, fa0_0_0, fa0_0_1, fa0_0_2, fa0_0_3, fa0_0_4, fa0_0_5, fa0_0_6, fa0_0_7, fb1_0_0, fb1_0_1, fb1_0_2, fb1_0_3, fb1_0_4, fb1_0_5, fb1_0_6, fb1_0_7)
+        wmma(d10_0, d10_1, d10_2, d10_3, d10_4, d10_5, d10_6, d10_7, fa1_0_0, fa1_0_1, fa1_0_2, fa1_0_3, fa1_0_4, fa1_0_5, fa1_0_6, fa1_0_7, fb0_0_0, fb0_0_1, fb0_0_2, fb0_0_3, fb0_0_4, fb0_0_5, fb0_0_6, fb0_0_7)
+        wmma(d11_0, d11_1, d11_2, d11_3, d11_4, d11_5, d11_6, d11_7, fa1_0_0, fa1_0_1, fa1_0_2, fa1_0_3, fa1_0_4, fa1_0_5, fa1_0_6, fa1_0_7, fb1_0_0, fb1_0_1, fb1_0_2, fb1_0_3, fb1_0_4, fb1_0_5, fb1_0_6, fb1_0_7)
+        wmma(d00_0, d00_1, d00_2, d00_3, d00_4, d00_5, d00_6, d00_7, fa0_1_0, fa0_1_1, fa0_1_2, fa0_1_3, fa0_1_4, fa0_1_5, fa0_1_6, fa0_1_7, fb0_1_0, fb0_1_1, fb0_1_2, fb0_1_3, fb0_1_4, fb0_1_5, fb0_1_6, fb0_1_7)
+        wmma(d01_0, d01_1, d01_2, d01_3, d01_4, d01_5, d01_6, d01_7, fa0_1_0, fa0_1_1, fa0_1_2, fa0_1_3, fa0_1_4, fa0_1_5, fa0_1_6, fa0_1_7, fb1_1_0, fb1_1_1, fb1_1_2, fb1_1_3, fb1_1_4, fb1_1_5, fb1_1_6, fb1_1_7)
+        wmma(d10_0, d10_1, d10_2, d10_3, d10_4, d10_5, d10_6, d10_7, fa1_1_0, fa1_1_1, fa1_1_2, fa1_1_3, fa1_1_4, fa1_1_5, fa1_1_6, fa1_1_7, fb0_1_0, fb0_1_1, fb0_1_2, fb0_1_3, fb0_1_4, fb0_1_5, fb0_1_6, fb0_1_7)
+        wmma(d11_0, d11_1, d11_2, d11_3, d11_4, d11_5, d11_6, d11_7, fa1_1_0, fa1_1_1, fa1_1_2, fa1_1_3, fa1_1_4, fa1_1_5, fa1_1_6, fa1_1_7, fb1_1_0, fb1_1_1, fb1_1_2, fb1_1_3, fb1_1_4, fb1_1_5, fb1_1_6, fb1_1_7)
+        # write the prefetched tile into the other LDS buffer
+        let nbuf = 1 - buf
+        let nbA = nbuf * 2048
+        let nbB = nbuf * 1024
+        let na0 = nbA + ash0
+        as_[na0 + 0] = pa0_0
+        as_[na0 + 1] = pa0_1
+        as_[na0 + 2] = pa0_2
+        as_[na0 + 3] = pa0_3
+        let na1 = nbA + ash1
+        as_[na1 + 0] = pa1_0
+        as_[na1 + 1] = pa1_1
+        as_[na1 + 2] = pa1_2
+        as_[na1 + 3] = pa1_3
+        let nb0 = nbB + pB0 + bsc0 * 16
+        bs_[nb0 + 0] = pb0_0
+        bs_[nb0 + 16] = pb0_1
+        bs_[nb0 + 32] = pb0_2
+        bs_[nb0 + 48] = pb0_3
+        barrier()
+    # store accumulators: lane L, VGPR g -> row g*2 + (L/16), col L mod 16
+    let gr_00_0 = bm + wm * 32 + 0 + 0 + half
+    let gc_00_0 = bn + wn * 32 + 0 + lr
+    if gr_00_0 < m and gc_00_0 < n:
+        c[gr_00_0 * n + gc_00_0] = d00_0
+    let gr_00_1 = bm + wm * 32 + 0 + 2 + half
+    let gc_00_1 = bn + wn * 32 + 0 + lr
+    if gr_00_1 < m and gc_00_1 < n:
+        c[gr_00_1 * n + gc_00_1] = d00_1
+    let gr_00_2 = bm + wm * 32 + 0 + 4 + half
+    let gc_00_2 = bn + wn * 32 + 0 + lr
+    if gr_00_2 < m and gc_00_2 < n:
+        c[gr_00_2 * n + gc_00_2] = d00_2
+    let gr_00_3 = bm + wm * 32 + 0 + 6 + half
+    let gc_00_3 = bn + wn * 32 + 0 + lr
+    if gr_00_3 < m and gc_00_3 < n:
+        c[gr_00_3 * n + gc_00_3] = d00_3
+    let gr_00_4 = bm + wm * 32 + 0 + 8 + half
+    let gc_00_4 = bn + wn * 32 + 0 + lr
+    if gr_00_4 < m and gc_00_4 < n:
+        c[gr_00_4 * n + gc_00_4] = d00_4
+    let gr_00_5 = bm + wm * 32 + 0 + 10 + half
+    let gc_00_5 = bn + wn * 32 + 0 + lr
+    if gr_00_5 < m and gc_00_5 < n:
+        c[gr_00_5 * n + gc_00_5] = d00_5
+    let gr_00_6 = bm + wm * 32 + 0 + 12 + half
+    let gc_00_6 = bn + wn * 32 + 0 + lr
+    if gr_00_6 < m and gc_00_6 < n:
+        c[gr_00_6 * n + gc_00_6] = d00_6
+    let gr_00_7 = bm + wm * 32 + 0 + 14 + half
+    let gc_00_7 = bn + wn * 32 + 0 + lr
+    if gr_00_7 < m and gc_00_7 < n:
+        c[gr_00_7 * n + gc_00_7] = d00_7
+    let gr_01_0 = bm + wm * 32 + 0 + 0 + half
+    let gc_01_0 = bn + wn * 32 + 16 + lr
+    if gr_01_0 < m and gc_01_0 < n:
+        c[gr_01_0 * n + gc_01_0] = d01_0
+    let gr_01_1 = bm + wm * 32 + 0 + 2 + half
+    let gc_01_1 = bn + wn * 32 + 16 + lr
+    if gr_01_1 < m and gc_01_1 < n:
+        c[gr_01_1 * n + gc_01_1] = d01_1
+    let gr_01_2 = bm + wm * 32 + 0 + 4 + half
+    let gc_01_2 = bn + wn * 32 + 16 + lr
+    if gr_01_2 < m and gc_01_2 < n:
+        c[gr_01_2 * n + gc_01_2] = d01_2
+    let gr_01_3 = bm + wm * 32 + 0 + 6 + half
+    let gc_01_3 = bn + wn * 32 + 16 + lr
+    if gr_01_3 < m and gc_01_3 < n:
+        c[gr_01_3 * n + gc_01_3] = d01_3
+    let gr_01_4 = bm + wm * 32 + 0 + 8 + half
+    let gc_01_4 = bn + wn * 32 + 16 + lr
+    if gr_01_4 < m and gc_01_4 < n:
+        c[gr_01_4 * n + gc_01_4] = d01_4
+    let gr_01_5 = bm + wm * 32 + 0 + 10 + half
+    let gc_01_5 = bn + wn * 32 + 16 + lr
+    if gr_01_5 < m and gc_01_5 < n:
+        c[gr_01_5 * n + gc_01_5] = d01_5
+    let gr_01_6 = bm + wm * 32 + 0 + 12 + half
+    let gc_01_6 = bn + wn * 32 + 16 + lr
+    if gr_01_6 < m and gc_01_6 < n:
+        c[gr_01_6 * n + gc_01_6] = d01_6
+    let gr_01_7 = bm + wm * 32 + 0 + 14 + half
+    let gc_01_7 = bn + wn * 32 + 16 + lr
+    if gr_01_7 < m and gc_01_7 < n:
+        c[gr_01_7 * n + gc_01_7] = d01_7
+    let gr_10_0 = bm + wm * 32 + 16 + 0 + half
+    let gc_10_0 = bn + wn * 32 + 0 + lr
+    if gr_10_0 < m and gc_10_0 < n:
+        c[gr_10_0 * n + gc_10_0] = d10_0
+    let gr_10_1 = bm + wm * 32 + 16 + 2 + half
+    let gc_10_1 = bn + wn * 32 + 0 + lr
+    if gr_10_1 < m and gc_10_1 < n:
+        c[gr_10_1 * n + gc_10_1] = d10_1
+    let gr_10_2 = bm + wm * 32 + 16 + 4 + half
+    let gc_10_2 = bn + wn * 32 + 0 + lr
+    if gr_10_2 < m and gc_10_2 < n:
+        c[gr_10_2 * n + gc_10_2] = d10_2
+    let gr_10_3 = bm + wm * 32 + 16 + 6 + half
+    let gc_10_3 = bn + wn * 32 + 0 + lr
+    if gr_10_3 < m and gc_10_3 < n:
+        c[gr_10_3 * n + gc_10_3] = d10_3
+    let gr_10_4 = bm + wm * 32 + 16 + 8 + half
+    let gc_10_4 = bn + wn * 32 + 0 + lr
+    if gr_10_4 < m and gc_10_4 < n:
+        c[gr_10_4 * n + gc_10_4] = d10_4
+    let gr_10_5 = bm + wm * 32 + 16 + 10 + half
+    let gc_10_5 = bn + wn * 32 + 0 + lr
+    if gr_10_5 < m and gc_10_5 < n:
+        c[gr_10_5 * n + gc_10_5] = d10_5
+    let gr_10_6 = bm + wm * 32 + 16 + 12 + half
+    let gc_10_6 = bn + wn * 32 + 0 + lr
+    if gr_10_6 < m and gc_10_6 < n:
+        c[gr_10_6 * n + gc_10_6] = d10_6
+    let gr_10_7 = bm + wm * 32 + 16 + 14 + half
+    let gc_10_7 = bn + wn * 32 + 0 + lr
+    if gr_10_7 < m and gc_10_7 < n:
+        c[gr_10_7 * n + gc_10_7] = d10_7
+    let gr_11_0 = bm + wm * 32 + 16 + 0 + half
+    let gc_11_0 = bn + wn * 32 + 16 + lr
+    if gr_11_0 < m and gc_11_0 < n:
+        c[gr_11_0 * n + gc_11_0] = d11_0
+    let gr_11_1 = bm + wm * 32 + 16 + 2 + half
+    let gc_11_1 = bn + wn * 32 + 16 + lr
+    if gr_11_1 < m and gc_11_1 < n:
+        c[gr_11_1 * n + gc_11_1] = d11_1
+    let gr_11_2 = bm + wm * 32 + 16 + 4 + half
+    let gc_11_2 = bn + wn * 32 + 16 + lr
+    if gr_11_2 < m and gc_11_2 < n:
+        c[gr_11_2 * n + gc_11_2] = d11_2
+    let gr_11_3 = bm + wm * 32 + 16 + 6 + half
+    let gc_11_3 = bn + wn * 32 + 16 + lr
+    if gr_11_3 < m and gc_11_3 < n:
+        c[gr_11_3 * n + gc_11_3] = d11_3
+    let gr_11_4 = bm + wm * 32 + 16 + 8 + half
+    let gc_11_4 = bn + wn * 32 + 16 + lr
+    if gr_11_4 < m and gc_11_4 < n:
+        c[gr_11_4 * n + gc_11_4] = d11_4
+    let gr_11_5 = bm + wm * 32 + 16 + 10 + half
+    let gc_11_5 = bn + wn * 32 + 16 + lr
+    if gr_11_5 < m and gc_11_5 < n:
+        c[gr_11_5 * n + gc_11_5] = d11_5
+    let gr_11_6 = bm + wm * 32 + 16 + 12 + half
+    let gc_11_6 = bn + wn * 32 + 16 + lr
+    if gr_11_6 < m and gc_11_6 < n:
+        c[gr_11_6 * n + gc_11_6] = d11_6
+    let gr_11_7 = bm + wm * 32 + 16 + 14 + half
+    let gc_11_7 = bn + wn * 32 + 16 + lr
+    if gr_11_7 < m and gc_11_7 < n:
+        c[gr_11_7 * n + gc_11_7] = d11_7

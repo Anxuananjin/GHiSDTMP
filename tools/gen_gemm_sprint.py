@@ -88,8 +88,7 @@ def gen_sgemm_v5(BK=16, TM=16, TN=8, WX=8, WY=8, tag="", outdir=None):
         for c in range(4):
             ap(f"    as_[ash{i} + {c * ASP}] = p{c}_{i}")
     for i in range(nB4):
-        for c in range(4):
-            ap(f"    bs_[bsh{i} + {c}] = q{c}_{i}")
+        ap(f"    st4(bs_, bsh{i}, q0_{i}, q1_{i}, q2_{i}, q3_{i})")
     ap("    barrier()")
     ap(f"    for kt in range(k >> {BK.bit_length() - 1}):")
     ap(f"        let knext = min((kt + 1) * {BK}, k - {BK})")
@@ -121,8 +120,7 @@ def gen_sgemm_v5(BK=16, TM=16, TN=8, WX=8, WY=8, tag="", outdir=None):
         for c in range(4):
             ap(f"        as_[ash{i} + {c * ASP}] = a{c}_{i}")
     for i in range(nB4):
-        for c in range(4):
-            ap(f"        bs_[bsh{i} + {c}] = b{c}_{i}")
+        ap(f"        st4(bs_, bsh{i}, b0_{i}, b1_{i}, b2_{i}, b3_{i})")
     ap("        barrier()")
     for i in range(TM):
         for j in range(TN):
@@ -188,8 +186,7 @@ def gen_hgemm_f16_v4(BM=128, BN=128, BK=32, TM=16, TN=8, tag="", outdir=None):
         for j in range(4):
             ap(f"    as_[ash{i} + {j * ASR}] = p{j}_{i}")
     for i in range(nB4):
-        for j in range(4):
-            ap(f"    bs_[bsh{i} + {j}] = q{j}_{i}")
+        ap(f"    st4(bs_, bsh{i}, q0_{i}, q1_{i}, q2_{i}, q3_{i})")
     ap("    barrier()")
     # k is in f16 elements: BK f16 per tile -> k/2 u32 words, BK/2 words per tile
     ap(f"    for kt in range(k >> {BK.bit_length() - 1}):")
@@ -222,8 +219,7 @@ def gen_hgemm_f16_v4(BM=128, BN=128, BK=32, TM=16, TN=8, tag="", outdir=None):
         for j in range(4):
             ap(f"        as_[ash{i} + {j * ASR}] = a{j}_{i}")
     for i in range(nB4):
-        for j in range(4):
-            ap(f"        bs_[bsh{i} + {j}] = b{j}_{i}")
+        ap(f"        st4(bs_, bsh{i}, b0_{i}, b1_{i}, b2_{i}, b3_{i})")
     ap("        barrier()")
     for i in range(TM):
         ap(f"    let gr{i} = bm + ar + {i}")

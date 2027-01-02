@@ -1,6 +1,6 @@
 # GHiSDTMP 分层架构与依赖关系
 
-版本：V0.0.2 · crate `ghisdtmp`（`src/lib.rs`）
+版本：V0.0.3-beta · crate `ghisdtmp`（`src/lib.rs`）
 
 GHiSDTMP 的 Rust 代码按「语言前端 → 编译器 → 运行时 → 驱动」分层，**每一层只依赖它下面的层**。
 整份实现仍是一个零第三方 crate 的库 + 四个二进制；层与层之间的边界由模块系统（`use` 路径）显式声明。

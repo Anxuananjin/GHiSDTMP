@@ -821,6 +821,9 @@ pub struct Llm {
     pub xb: GpuBuffer,
     pub posbuf: GpuBuffer,
     pub nt_batch: usize,
+    /// gfx1100 (RDNA3) WMMA tile path: only on a measured gfx1100 device and only
+    /// when explicitly enabled (GHIS_WMMA_TILES=1). Off for every other gfx11.
+    pub wmma_tiles: bool,
     pub tok_b: GpuBuffer,
     pub pos_b: GpuBuffer,
     pub x_b: GpuBuffer,
@@ -883,8 +886,9 @@ fn rope_tables(cfg_base: f32, cfg_head_dim: usize, max_ctx: usize, yarn: bool, f
         let corr = |n_rot: f32| -> f32 {
             cfg_head_dim as f32 * (orig_ctx / (2.0 * std::f32::consts::PI * n_rot)).ln() / (2.0 * cfg_base.ln())
         };
-        low = corr(32.0);
-        high = corr(1.0);
+        // llama.cpp: rope_yarn_corr_dims uses floor(beta_fast=32) and ceil(beta_slow=1).
+        low = corr(32.0).floor();
+        high = corr(1.0).ceil();
         mscale = 1.0 + 0.1 * (1.0 / freq_scale).ln();
     }
     let mut cos_t = vec![0f32; max_ctx * half];
@@ -895,8 +899,10 @@ fn rope_tables(cfg_base: f32, cfg_head_dim: usize, max_ctx: usize, yarn: bool, f
             let mut theta = theta_extrap * freq_scale;
             let mut ms = 1.0f32;
             if yarn && factor > 1.0 {
-                let ramp = ((i as f32 - low) / (high - low)).clamp(0.0, 1.0);
-                theta = theta * (1.0 - ramp) + theta_extrap * ramp;
+                // llama.cpp rope_yarn_ramp: 1 - clamp((i - low)/(high - low)); high-frequency dims
+                // (small i) keep theta_extrap, low-frequency dims get the interpolated freq_scale.
+                let ramp_mix = 1.0 - ((i as f32 - low) / (high - low)).clamp(0.0, 1.0);
+                theta = theta * (1.0 - ramp_mix) + theta_extrap * ramp_mix;
                 ms = mscale;
             }
             cos_t[pos * half + i] = theta.cos() * ms;
@@ -1128,9 +1134,13 @@ impl Llm {
         let xq_b = Gpu::alloc(gpu, (nt_batch * n_ff / 4).max(16) * 4)?;
         let xs_b = f32b(nt_batch * n_ff / 32)?;
         let xb_b = Gpu::alloc(gpu, (nt_batch * n_ff / 32).max(16) * 4)?;
+        // WMMA tiles: gfx1100 only, and only when explicitly opted in (needs a measured
+        // gfx1100 machine; never enabled on gfx1101/1102/1103/1150 etc.).
+        let wmma_tiles = gpu.is_gfx1100()
+            && std::env::var("GHIS_WMMA_TILES").map(|v| v == "1").unwrap_or(false);
 
         eprintln!(
-            "[ghisllm] 模型 {} ({}) 层={} d={} ff={} heads={}/{} hd={} vocab={} 权重 {:.2} GB 准备 {:.1}s yarn={} lpr={}",
+            "[ghisllm] 模型 {} ({}) 层={} d={} ff={} heads={}/{} hd={} vocab={} 权重 {:.2} GB 准备 {:.1}s yarn={} lpr={} arch={} wmma={}",
             arch,
             spec.name,
             n_layer,
@@ -1143,7 +1153,9 @@ impl Llm {
             wbytes as f64 / 1e9,
             t_load.elapsed().as_secs_f64(),
             yarn_on,
-            lpr_4096
+            lpr_4096,
+            gpu.device_arch(),
+            if wmma_tiles { "on" } else { "off" }
         );
 
         Ok(Llm {
@@ -1182,6 +1194,7 @@ impl Llm {
             xb,
             posbuf,
             nt_batch,
+            wmma_tiles,
             tok_b,
             pos_b,
             x_b,

@@ -894,7 +894,7 @@ ghisllm gen      <model.gguf> --prompt "..." | --ids 1,2,3
 
 ### 13.4 实测（RX 6700 XT / gfx1031，Qwen3 8B Q4_K_M，36 层）
 
-- 权重 5.61 GB 常驻显存；`ghisllm bench`：**forward 19.8 ms/token ≈ 50.5 tok/s**（本轮优化前 17.7 → 39.8 → 50.5）。
+- 权重 5.61 GB 常驻显存；`ghisllm bench --n 16 --rep 4`：**forward 20.4–21.0 ms/token ≈ 48–49 tok/s**。
 - **注意显存竞争**：Ollama 常驻同一张卡时（5.58 GB）会触发 WDDM 显存分页，output 层从 1.8 ms 膨胀到 33 ms。
   测速前先 `curl -s http://127.0.0.1:11434/api/generate -d '{"model":"<name>","keep_alive":0}'` 卸载 Ollama；
   常驻 Ollama 时 `ghisllm` 也会把显存分给 Ollama，性能不稳定。
@@ -902,9 +902,28 @@ ghisllm gen      <model.gguf> --prompt "..." | --ids 1,2,3
   其余 `rms/quant/attn/rope/silu` 合计不到 1 ms。瓶颈在 DRAM 带宽（RDNA2 理论 384 GB/s），
   这些 GEMV 的有效带宽已达 500–600 GB/s（计及压缩权重实际字节数），属于带宽受限而非算力受限。
 - 精度对照：`selftest` 中 Q4_K worst diff 1.6e-6、Q6_K（含 int8 激活量化）≤5e-3、F16 1e-6、RMSNorm 2.6e-8；
-  `logits` 的 top-1 与 Ollama 一致（Qwen3 8B 首 token `220 " "`，logprob -3.09 vs Ollama -3.15）。
+  与 Ollama 同 blob 同 prompt（"The capital of France is"）贪心对比：修复 YaRN ramp 方向与注意力 1/sqrt(head_dim) 缩放后，
+  32 token 逐字一致；`logits` 首 token 为 `264 " a"`，logprob -1.184985（Ollama 同为 " a"）。
+  注意：YaRN 必须开启（`GHIS_YARN=1`，默认开），关闭后首 token 仍是 " a" 但随后分叉。
 
 ---
+
+### 13.5 与 Ollama（Vulkan）对比（v0.0.3-beta）
+
+同一 GGUF、贪心、`num_ctx 2048`（2027-01-02，RX 6700 XT）：
+
+| 后端 | Decode（tok/s） | Prefill（tok/s） |
+|---|---|---|
+| Ollama 0.40.23 — Vulkan | 54.6 | 487.9（883 token 提示） |
+| 原生 ROCm（Ollama `rocm_v7_1` / HIP SDK 7.2.1） | 不可用 | 不可用 |
+| **GhiSDTMP v0.0.3-beta** | 45.1 端到端（`gen` 64 token）/ 47.6 纯前向（`bench`） | 93.4（881 token 提示） |
+
+![LLM 后端对比](charts/perf_v0.0.3_llm_backends.png)
+
+- 测 Ollama 前先 `keep_alive: 0` 卸载模型；Vulkan 的 prefill 要走带唯一前缀的提示，否则第二次起是前缀缓存命中（42k tok/s 的假数字）。
+- 原生 ROCm 在本机 gfx1031 上加载不了设备（`no ROCm-capable device is detected`；HIP SDK `hipInfo.exe` 以 `0xC0000005` 退出），图中标为不可用。
+- 复现：`tools/make_perf_chart.py` 生成图；`ghisllm gen <model> --ids 785,6722,315,9625,374 --max-new 64 --temp 0` 测端到端 decode；
+  `ghisllm bench <model> --n 16 --rep 4` 测纯前向；`ghisllm gen <model> --prompt <881 token 文本> --max-new 8 --temp 0` 测 prefill。
 
 ## 14. GEMM 内核：ghisgemm
 
@@ -918,9 +937,11 @@ ghisgemm <kernel.Ghisprog> [--m 4096] [--n 4096] [--k 4096] [--check 1] [--rep 5
 - `kernels/gemm/hgemm_f16_*.Ghisprog`：native f16 输入（u32 f16x2 打包）的 HGEMM，用 `dot2` 累加（`--f16in 1`）。
 - `kernels/gemm/hgemm_*.Ghisprog`：fp16 打包权重（`dot2` 累加），分块尺寸多档，带线程 tile 参数。
 - 驱动会与 f64 参考逐元素比较（打印 `worst abs diff`），并报告每次调用耗时与 TFLOP/s。
-- 实测（4096³）：**SGEMM 10.76 TFLOP/s**（`sgemm_128x128x16_t16x8_v5`，ld4 全局 staging + 下一 k-tile 预取），
-  **HGEMM native f16 20.28 TFLOP/s**（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`）；
-  实测峰值 12.36 / 24.89 TFLOP/s，当前距目标约 10–18%，属于后续优化项（详见 `docs/GHiSDTMP-性能报告.md`）。
+- 实测（4096³）：**SGEMM 11.32 TFLOP/s**（`sgemm_128x128x16_t16x8_v5`，ld4 全局 staging + 下一 k-tile 预取 + st4 staging），
+  **HGEMM native f16 21.71 TFLOP/s**（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`）；
+  实测峰值 12.52 / 25.26 TFLOP/s（fma_peak / dot_peak）；SGEMM 已达该指令构成发射上界的 100%，HGEMM 95%。
+  12 / 25 T 需要非 FMA ≤ 88 条，而 16×8 线程块的 LDS 读取下限就是 96 条 `ds_read_b128`（gfx1031 无 `ds_read_b256`），
+  属于硬件指令集层面的约束（详见 `docs/GHiSDTMP-性能报告.md` §3）。
   - 说明：默认输入是 f32；`--f16in 1` 时 A 按 f16 行主序、B 按 f16 成对打包（[m,k/2] 与 [k/2,n] 的 u32 f16x2）。
   - 生成器：`tools/gen_gemm_sprint.py`（v5/v4 候选）、`tools/autotune_gemm.py`（tile 形状扫描排序）。
 

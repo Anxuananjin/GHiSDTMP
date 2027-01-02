@@ -54,6 +54,21 @@ pub fn parse_kernel_infos(source: &str) -> Result<Vec<KernelInfo>, String> {
 pub fn compile_source(source: &str, tools: &Path, work_dir: &Path) -> Result<Compiled, String> {
     let prog = parse_program(source)?;
     let infos = kernel_infos_from_program(&prog)?;
+    // The code object targets one GPU: every kernel in a file must name the same
+    // `#[target(...)]` (default gfx1031; gfx1100 enables the WMMA path).
+    let target = prog
+        .kernels
+        .first()
+        .map(|k| k.attrs.target.trim_start_matches("amdgcn-amd-amdhsa--").to_string())
+        .unwrap_or_else(|| "gfx1031".to_string());
+    for k in &prog.kernels {
+        let t = k.attrs.target.trim_start_matches("amdgcn-amd-amdhsa--");
+        if t != target {
+            return Err(format!(
+                "同一源文件内的 kernel 必须使用相同的 target（{target} 与 {t}）"
+            ));
+        }
+    }
     let mut texts = String::new();
     let mut descs = String::new();
     let mut yamls = String::new();
@@ -64,7 +79,7 @@ pub fn compile_source(source: &str, tools: &Path, work_dir: &Path) -> Result<Com
         yamls.push_str(&ck.yaml);
     }
     let assembly = format!(
-        "\t.amdgcn_target \"amdgcn-amd-amdhsa--gfx1031\"\n\t.amdhsa_code_object_version 6\n{}{}{}\n\t.section\t.AMDGPU.gpr_maximums,\"\",@progbits\n\t.set amdgpu.max_num_vgpr, 0\n\t.set amdgpu.max_num_agpr, 0\n\t.set amdgpu.max_num_sgpr, 0\n\t.set amdgpu.max_num_named_barrier, 0\n\t.text\n\t.amdgpu_metadata\n---\namdhsa.kernels:\n{}amdhsa.target:   amdgcn-amd-amdhsa--gfx1031\namdhsa.version:\n  - 1\n  - 2\n...\n\t.end_amdgpu_metadata\n",
+        "\t.amdgcn_target \"amdgcn-amd-amdhsa--{target}\"\n\t.amdhsa_code_object_version 6\n{}{}{}\n\t.section\t.AMDGPU.gpr_maximums,\"\",@progbits\n\t.set amdgpu.max_num_vgpr, 0\n\t.set amdgpu.max_num_agpr, 0\n\t.set amdgpu.max_num_sgpr, 0\n\t.set amdgpu.max_num_named_barrier, 0\n\t.text\n\t.amdgpu_metadata\n---\namdhsa.kernels:\n{}amdhsa.target:   amdgcn-amd-amdhsa--{target}\namdhsa.version:\n  - 1\n  - 2\n...\n\t.end_amdgpu_metadata\n",
         texts, descs, "", yamls
     );
 
@@ -92,7 +107,7 @@ pub fn compile_source(source: &str, tools: &Path, work_dir: &Path) -> Result<Com
 
     let out = Command::new(&mc)
         .arg("-triple=amdgcn-amd-amdhsa")
-        .arg("-mcpu=gfx1031")
+        .arg(format!("-mcpu={target}"))
         .arg("-filetype=obj")
         .arg(&asm_path)
         .arg("-o")
@@ -147,7 +162,7 @@ pub fn build_cached(
     let infos = parse_kernel_infos(source)?;
     let mut key = Vec::new();
     key.extend_from_slice(source.as_bytes());
-    key.extend_from_slice(b"\nGHISDTMP_COMPILER_V20\n");
+    key.extend_from_slice(b"\nGHISDTMP_COMPILER_V23\n");
     let hash = fnv1a64(&key);
     let path = cache_dir.join(format!("{hash:016x}.hsaco"));
     if path.is_file() {

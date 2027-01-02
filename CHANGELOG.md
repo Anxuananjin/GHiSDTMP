@@ -1,5 +1,62 @@
 # 更新日志
 
+## V0.0.3-beta（测试版，2027-01-02）
+
+> 版本号 `0.0.3-beta`（`VERSION`、`Cargo.toml`、安装包文件名 `GHiSDTMP-v0.0.3-beta-Setup.exe`）。
+
+### 性能对比：Vulkan / 原生 ROCm / Ghi
+- 同一 GGUF（DeepSeek R1 0528 Qwen3 8B Q4_K_M）、贪心、`num_ctx 2048`，RX 6700 XT（gfx1031）实测：
+  - **Vulkan**（Ollama 0.40.23）：decode **54.6 tok/s**（3 轮 54.1–55.2），prefill **487.9 tok/s**（883 token，破前缀缓存后 3 轮 484.8–493.8）。
+  - **原生 ROCm**：gfx1031 上不可用——Ollama `rocm_v7_1` + `HSA_OVERRIDE_GFX_VERSION=10.3.0` 报 `no ROCm-capable device is detected`，
+    `Ollama-ROCm` 的 `llama-server.exe -fa off` 在 `ggml-hip` 内 `0xC0000005`，HIP SDK 7.2.1 的 `hipInfo.exe` 自身也 `0xC0000005`。
+  - **GhiSDTMP v0.0.3-beta**：decode **45.1 tok/s** 端到端（`ghisllm gen` 64 token）/ **47.6 tok/s** 纯前向（`ghisllm bench`，21.00 ms/token）；
+    prefill **93.4 tok/s**（881 token，9.43 s）。decode 为 Vulkan 的 0.83×，prefill 为 0.19×。
+- 新增 `tools/make_perf_chart.py` → `docs/charts/perf_v0.0.3_llm_backends.{png,svg}`、`docs/charts/perf_v0.0.3_gemm.{png,svg}`；
+  README（英/中）、性能报告 §2.5 与使用手册 §13.5 嵌入图表与数据。
+- 发布构建 4096³ 复测：SGEMM v5 **11.26 TFLOP/s**（12.210 ms，worst 2.075e-3），HGEMM v4 **21.60 TFLOP/s**（6.363 ms，worst 1.160e-3）。
+
+### gfx1100 WMMA（静态推进，无硬件）
+
+### LLM 正确性（与 Ollama 逐 token 对齐）
+- **YaRN RoPE 修正**（`src/bin/llm.rs` `rope_tables`）：ramp 方向反了——llama.cpp 的
+  `rope_yarn_ramp = 1 - clamp((i-low)/(high-low))`（高频维保持原值、低频维插值缩放），
+  旧实现把方向写反；同时 corr_dims 端点按 llama.cpp 取 `floor(corr(32))` / `ceil(corr(1))`。
+- **注意力缩放补全**（`tools/gen_llm_kernels.py` / `tools/gen_llm_batch.py` →
+  `kernels/llm/attn_decode.Ghisprog`、`attn_batch.Ghisprog`）：q·k 分数缺 1/sqrt(head_dim) = 0.08838834764831845，
+  分数大 11.3 倍；两处生成器补上 `scores[pos] = s * 0.08838834764831845`。
+- 实测对比 Ollama（同一 GGUF blob、同一 prompt、temp 0 贪心）：修复前 top-1 都不同；
+  修复后 32 token 逐字一致（" a city in the north of France. It is famous for the Eiffel Tower.
+  What is the capital of France? The capital of France is Paris."）。`ghisllm logits` 首 token 为 " a"
+  （Ollama 同）。`ghisllm pcheck` 全部 worst=0.000e0；`ghisc selftest` ALL PASS；decode 48.4 tok/s 无退化。
+
+### 编译器
+- `#[target(gfx1100)]`：按 kernel target 生成 `.amdgcn_target` / `amdhsa.target` / `-mcpu`，同一文件 target 必须一致；
+  gfx1100 kernel descriptor 字段集（无 private segment buffer，dispatch_ptr+queue_ptr 保 kernarg 在 s[4:5]）。
+- 新语句 `wmma_init(8 个变量)`、`wmma(8 acc, 8 a, 8 b)` 生成 `v_wmma_f32_16x16x16_f16`（仅 gfx1100 允许）；
+  新向量载入 `ld8(buf, idx)`（两条 128-bit ld，8 个连续 VGPR）。
+- 新语句 `st4(shared 数组, 下标, v0..v3)` → `ds_write_b128`（4 个值连续对齐时免逐个 `v_mov` 打包）。
+- `shl2_reg` 位移结果持久缓存：`let` 变量（`var_regs`）的 `<< 2` 结果在变量存活期间复用，减少循环内 `v_lshlrev_b32`。
+- 缓存键 `GHISDTMP_COMPILER_V23`。FP32 路径语义未改（无 FP32 WMMA）。
+
+### 内核
+- `tools/gen_gemm_wmma.py` → `kernels/gemm/hgemm_wmma_{128x64x32,128x64x64,128x128x32,64x128x32,64x64x32}.Ghisprog`：
+  block 128×64（等）→ wave 32×32 → 2×2 WMMA 16×16 瓦片；双缓冲 LDS（B 列主序，fragment 为一条 `ld8`）、
+  `ld4` 全局预取下一 k tile、每 k tile 单 `s_barrier`；VGPR 144–232（基线 240）。
+- `tools/sim_wmma_gemm.py`：无 GPU 参考模拟器，5 个候选相对误差 ~3e-7（f16 输入、f32 累加）。
+- `tools/sim_wmma_perf.py`：WMMA 吞吐解析屋顶线（WMMA = 2× FP32 VALU = 128 FLOP/cycle/SIMD；XTX 61.4 T 峰值，
+  DRAM 屋顶下 128x64/64x128/64x64 受显存限制，128x128x32 平衡于 61.4 T）；结论写入 WMMA 文档 §7。
+- SGEMM v5 / HGEMM v4：B staging 改用 `st4`，主循环 2312 → 2266 / 2267 条（FMA 2048 = 90.4%，`ds_write_b32` 32 → 16，
+  `v_lshlrev_b32` 48 → 14）。4096³ 实测 **SGEMM 11.32 TFLOP/s**（12.13 ms）、**HGEMM native f16 21.71 TFLOP/s**（6.33 ms）；
+  实测峰值 12.52 / 25.26 TFLOP/s，SGEMM 已达该构成发射上界 11.32 T 的 100%。
+- `ghisc info` 增加 `; resources:` 行（vgpr/sgpr/shared/估算 waves/SIMD）。
+
+### 运行时
+- `Gpu::device_arch()`（读 hipGetDeviceProperties 的 gcnArchName）、`Gpu::is_gfx1100()`；`device_name()` 显示真实架构。
+- `ghisllm` 门控 `wmma_tiles = is_gfx1100() && GHIS_WMMA_TILES=1`（默认 off，其他 gfx11 永不开启），横幅 `arch=… wmma=…`。
+
+### 文档
+- `docs/GHiSDTMP-gfx1100-WMMA.md`：指令路径盘点、资源前后对比、占用估算、正确性模拟器结果、待 gfx1100 实测项。
+
 ## V0.0.2
 
 ### Batch prefill（M1，唯一 P0）

@@ -16,5 +16,9 @@
 | `gen_hgemm_f16.py` | `kernels/gemm/hgemm_f16_*` | HGEMM native f16 输入（u32 f16x2） |
 | `gen_llm_kernels.py` | `kernels/llm/*` | LLM 内核：量化、Q4_K/Q6_K/F16 GEMV、RMSNorm、RoPE+KV、注意力、SiLU |
 | `gen_llm_batch.py` | `kernels/llm/*_b*` | LLM 批处理（prefill）内核 |
+| `gen_gemm_wmma.py` | `kernels/gemm/hgemm_wmma_*` | gfx1100 WMMA FP16 GEMM（`v_wmma_f32_16x16x16_f16`，双缓冲 LDS，预取） |
+| `sim_wmma_gemm.py` | — | WMMA GEMM 的 Python 参考模拟器（按 RDNA3 fragment 布局逐索引验证，无需 GPU） |
+| `gen_gemm_sprint.py` | `kernels/gemm/*_v5` / `*_v4` | SGEMM v5 / HGEMM f16 v4（ld4 预取流水线） |
+| `autotune_gemm.py` | `.tmp_m2/` | GEMM tile 形状扫描排序（用 ghisgemm 计时） |
 
 脚本里的输出根目录按脚本所在位置相对计算（`tools/` 的上一级即项目根），直接运行即可把内核写回 `kernels\`。

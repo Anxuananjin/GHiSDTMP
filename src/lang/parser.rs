@@ -384,6 +384,8 @@ impl Parser {
                     4
                 } else if fname == "ld2" {
                     2
+                } else if fname == "ld8" {
+                    8
                 } else {
                     return Err(format!("不支持的向量载入 {fname}"));
                 };
@@ -469,6 +471,52 @@ impl Parser {
             self.end_stmt()?;
             return Ok(Stmt::Barrier);
         }
+        // gfx1100 WMMA statements: wmma_init(8 names) / wmma(8 acc, 8 a, 8 b)
+        if self.at_ident("wmma_init") && matches!(self.peek2(), Tok::Sym(s) if s == "(") {
+            self.next();
+            self.next();
+            let mut names = Vec::new();
+            loop {
+                names.push(self.ident()?);
+                if self.at_sym(",") {
+                    self.next();
+                    continue;
+                }
+                break;
+            }
+            self.sym(")")?;
+            self.end_stmt()?;
+            if names.len() != 8 {
+                return Err(format!("wmma_init 需要 8 个累加器变量名，得到 {}", names.len()));
+            }
+            return Ok(Stmt::WmmaInit { names });
+        }
+        if self.at_ident("wmma") && matches!(self.peek2(), Tok::Sym(s) if s == "(") {
+            self.next();
+            self.next();
+            let mut names = Vec::new();
+            loop {
+                names.push(self.ident()?);
+                if self.at_sym(",") {
+                    self.next();
+                    continue;
+                }
+                break;
+            }
+            self.sym(")")?;
+            self.end_stmt()?;
+            if names.len() != 24 {
+                return Err(format!(
+                    "wmma 需要 24 个变量名（acc x8, a x8, b x8），得到 {}",
+                    names.len()
+                ));
+            }
+            return Ok(Stmt::Wmma {
+                acc: names[0..8].to_vec(),
+                a: names[8..16].to_vec(),
+                b: names[16..24].to_vec(),
+            });
+        }
         // Assignment: lvalue (=|+=|-=|*=|/=) expr
         let lhs = self.parse_expr()?;
         // (vector loads are parsed in the `let` branch as tuple bindings)
@@ -507,6 +555,23 @@ impl Parser {
             if n == "barrier" && args.is_empty() {
                 self.end_stmt()?;
                 return Ok(Stmt::Barrier);
+            }
+            if n == "st4" {
+                if args.len() != 6 {
+                    return Err(format!(
+                        "st4 需要 6 个参数：st4(shared数组, 下标, v0, v1, v2, v3)，得到 {}",
+                        args.len()
+                    ));
+                }
+                if let Expr::Var(ref b) = args[0] {
+                    self.end_stmt()?;
+                    return Ok(Stmt::St4 {
+                        buf: b.clone(),
+                        index: args[1].clone(),
+                        vals: args[2..].to_vec(),
+                    });
+                }
+                return Err("st4 的第一个参数必须是 shared 数组名".to_string());
             }
         }
         Err(format!(

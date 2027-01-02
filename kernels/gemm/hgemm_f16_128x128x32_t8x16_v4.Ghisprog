@@ -203,22 +203,10 @@ fn hgemm_f16_128x128x32_t8x16_v4(a: ptr<u32>, b: ptr<u32>, c: ptr<f32>, m: u32, 
     as_[ash3 + 132] = p1_3
     as_[ash3 + 264] = p2_3
     as_[ash3 + 396] = p3_3
-    bs_[bsh0 + 0] = q0_0
-    bs_[bsh0 + 1] = q1_0
-    bs_[bsh0 + 2] = q2_0
-    bs_[bsh0 + 3] = q3_0
-    bs_[bsh1 + 0] = q0_1
-    bs_[bsh1 + 1] = q1_1
-    bs_[bsh1 + 2] = q2_1
-    bs_[bsh1 + 3] = q3_1
-    bs_[bsh2 + 0] = q0_2
-    bs_[bsh2 + 1] = q1_2
-    bs_[bsh2 + 2] = q2_2
-    bs_[bsh2 + 3] = q3_2
-    bs_[bsh3 + 0] = q0_3
-    bs_[bsh3 + 1] = q1_3
-    bs_[bsh3 + 2] = q2_3
-    bs_[bsh3 + 3] = q3_3
+    st4(bs_, bsh0, q0_0, q1_0, q2_0, q3_0)
+    st4(bs_, bsh1, q0_1, q1_1, q2_1, q3_1)
+    st4(bs_, bsh2, q0_2, q1_2, q2_2, q3_2)
+    st4(bs_, bsh3, q0_3, q1_3, q2_3, q3_3)
     barrier()
     for kt in range(k >> 5):
         let knext = min((kt + 1) * 16, (k >> 1) - 16)
@@ -2392,22 +2380,10 @@ fn hgemm_f16_128x128x32_t8x16_v4(a: ptr<u32>, b: ptr<u32>, c: ptr<f32>, m: u32, 
         as_[ash3 + 132] = a1_3
         as_[ash3 + 264] = a2_3
         as_[ash3 + 396] = a3_3
-        bs_[bsh0 + 0] = b0_0
-        bs_[bsh0 + 1] = b1_0
-        bs_[bsh0 + 2] = b2_0
-        bs_[bsh0 + 3] = b3_0
-        bs_[bsh1 + 0] = b0_1
-        bs_[bsh1 + 1] = b1_1
-        bs_[bsh1 + 2] = b2_1
-        bs_[bsh1 + 3] = b3_1
-        bs_[bsh2 + 0] = b0_2
-        bs_[bsh2 + 1] = b1_2
-        bs_[bsh2 + 2] = b2_2
-        bs_[bsh2 + 3] = b3_2
-        bs_[bsh3 + 0] = b0_3
-        bs_[bsh3 + 1] = b1_3
-        bs_[bsh3 + 2] = b2_3
-        bs_[bsh3 + 3] = b3_3
+        st4(bs_, bsh0, b0_0, b1_0, b2_0, b3_0)
+        st4(bs_, bsh1, b0_1, b1_1, b2_1, b3_1)
+        st4(bs_, bsh2, b0_2, b1_2, b2_2, b3_2)
+        st4(bs_, bsh3, b0_3, b1_3, b2_3, b3_3)
         barrier()
     let gr0 = bm + ar + 0
     let gr1 = bm + ar + 1
