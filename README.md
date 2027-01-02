@@ -16,7 +16,7 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | Item | Value |
 |---|---|
 | Name | GHiSDTMP |
-| Version | **V0.0.3-beta** |
+| Version | **V0.0.4** |
 | Author | **Linanxuanjin** |
 | Architect | **Turlstaller** |
 | Compiler engineer | **qingyu** |
@@ -32,11 +32,13 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | `src/lang/` (lexer / ast / parser) | **L1 language front end**: tokens → AST → typed AST (pure; no I/O, no GPU) |
 | `src/compile/` (codegen / driver) | **L2 compiler**: AMDGPU (gfx1031) codegen + kernel descriptor; `llvm-mc` / `ld.lld` → `.hsaco`; `.hsaco` cache |
 | `src/runtime/` (hip / buffer / program) | **L3 HIP runtime**: dynamic `amdhip64` loading, highest-priority stream, GPU buffer pool, kernel launch, HIP Graph |
+| `src/sched/mod.rs` | **L4 scheduling API**: weight classification (`WeightClass` / `Weight`), `Task`, `Scheduler`, `DispatchRecord` (see `docs/GHiSDTMP-调度API.md`) |
+| `src/rdna3.rs` | **L5 RDNA3 verification**: WMMA fragment-layout simulator (f16 → f32 reference, no GPU) |
 | `src/kernel.rs` | L0 contract: `KernelInfo` produced by the compiler and consumed by the runtime |
 | `src/host.rs` | L0: workspace discovery (`find_root` / `find_tools`) |
 | `src/rrdb.rs` / `src/pth.rs` | Application backends: RRDBNet (`GhisNet`) and the pure-Rust `.pth` weight reader |
-| `src/bin/ghisc.rs` | Compiler driver: `build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
-| `src/bin/llm.rs` | `ghisllm` local LLM inference engine (GGUF: Qwen3 8B Q4_K_M) |
+| `src/bin/ghisc.rs` | Compiler driver: `build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` / `wmma-selftest` / `sched` |
+| `src/llm/mod.rs` | `ghisllm` local LLM inference engine (GGUF: Qwen3 8B Q4_K_M); `src/bin/llm.rs` is a 5-line CLI shell |
 | `src/bin/gemm.rs` | `ghisgemm` GEMM correctness check and benchmark (SGEMM / HGEMM) |
 | `Cargo.toml` / `ghisbuild.exe` | Standalone crate manifest and the Rust build front-end `ghisbuild` (bins: `ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`) |
 | `src/bin/ghisbuild.rs` | Build front-end source: finds the Rust toolchain, sets up the MSVC environment (vcvars64.bat) if needed, runs `cargo build --release` |
@@ -46,7 +48,7 @@ library, backend tools, HIP runtimes, docs, examples and weights live here with 
 | `tools/gen_*.py` | Optional kernel source generators (development only; not used at build or run time) |
 | `native/hip/` | HIP runtime (`amdhip64_7.dll` and ROCm dependency DLLs) |
 | `models/` | RRDB super-resolution weights (`esrgan_x4_anime.pth`, used by `ghisc rrcheck`) |
-| `docs/` | `GHiSDTMP-使用手册.md`, `GHiSDTMP-编译器架构.md`, `GHiSDTMP-分层架构.md` (Chinese), `GHiSDTMP-性能报告.md` (bilingual) |
+| `docs/` | `GHiSDTMP-使用手册.md`, `GHiSDTMP-编译器架构.md`, `GHiSDTMP-分层架构.md`, `GHiSDTMP-调度API.md` (Chinese), `GHiSDTMP-性能报告.md` (bilingual) |
 | `assets/` | Icons |
 | `CHANGELOG.md` / `LICENSE` / `VERSION` | Changelog / license / version |
 
@@ -93,6 +95,12 @@ ghisllm gen <model.gguf> --prompt "Hello" --max-new 64
 
 :: 6. GEMM benchmark
 ghisgemm kernels\gemm\sgemm_128x128x16_t16x8_v4.Ghisprog --m 4096 --n 4096 --k 4096
+
+:: 7. Offline RDNA3 (gfx1100) WMMA verification (no gfx1100 hardware needed)
+ghisc wmma-selftest
+
+:: 8. Scheduling API demo (weight classification + weighted dispatch)
+ghisc sched
 ```
 
 ## Compilation pipeline
@@ -162,7 +170,7 @@ original license.
 | 项目 | 内容 |
 |---|---|
 | 名称 | GHiSDTMP |
-| 版本 | **V0.0.3-beta** |
+| 版本 | **V0.0.4** |
 | 作者 | **Linanxuanjin** |
 | 架构师 | **Turlstaller** |
 | 编译师 | **qingyu** |
@@ -176,11 +184,13 @@ original license.
 | `src/lang/`（lexer / ast / parser） | **L1 语言前端**：词法 → AST → 类型化 AST（纯函数，无 I/O、无 GPU） |
 | `src/compile/`（codegen / driver） | **L2 编译器**：AMDGPU(gfx1031) 代码生成 + kernel 描述符；`llvm-mc` / `ld.lld` → `.hsaco`；`.hsaco` 缓存 |
 | `src/runtime/`（hip / buffer / program） | **L3 HIP 运行时**：动态加载 `amdhip64`、最高优先级流、GPU 缓冲池、kernel 启动、HIP Graph |
+| `src/sched/mod.rs` | **L4 语言调度 API**：权重分类（`WeightClass` / `Weight`）、`Task`、`Scheduler`、`DispatchRecord`（详见 `docs/GHiSDTMP-调度API.md`） |
+| `src/rdna3.rs` | **L5 RDNA3 验证**：WMMA fragment 布局模拟器（f16 → f32 参考，无 GPU） |
 | `src/kernel.rs` | L0 契约：`KernelInfo`（编译器产出、运行时消费） |
 | `src/host.rs` | L0：工作区定位（`find_root` / `find_tools`） |
 | `src/rrdb.rs` / `src/pth.rs` | 应用后端：RRDBNet（`GhisNet`）与纯 Rust 的 `.pth` 权重读取器 |
-| `src/bin/ghisc.rs` | 编译器驱动：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` |
-| `src/bin/llm.rs` | `ghisllm` 本地 LLM 推理引擎（GGUF：Qwen3 8B Q4_K_M） |
+| `src/bin/ghisc.rs` | 编译器驱动：`build` / `info` / `selftest` / `bench` / `rrcheck` / `peak` / `wmma-selftest` / `sched` |
+| `src/llm/mod.rs` | `ghisllm` 本地 LLM 推理引擎（GGUF：Qwen3 8B Q4_K_M）；`src/bin/llm.rs` 只剩 5 行 CLI 壳 |
 | `src/bin/gemm.rs` | `ghisgemm` GEMM 数值校验与基准（SGEMM / HGEMM） |
 | `Cargo.toml` / `ghisbuild.exe` | 独立 crate 清单与 Rust 构建前端 `ghisbuild`（四个 bin：`ghisc` / `ghisllm` / `ghisgemm` / `ghisbuild`） |
 | `src/bin/ghisbuild.rs` | 构建前端源码：定位 Rust 工具链、必要时从 vcvars64.bat 取 MSVC 环境、执行 `cargo build --release` |
@@ -190,7 +200,7 @@ original license.
 | `tools/gen_*.py` | 可选的内核源码生成脚本（开发期用，不参与编译和运行） |
 | `native/hip/` | HIP 运行时（`amdhip64_7.dll` 及 ROCm 依赖 DLL） |
 | `models/` | RRDB 超分权重（`esrgan_x4_anime.pth`，供 `ghisc rrcheck` 使用） |
-| `docs/` | `GHiSDTMP-使用手册.md`、`GHiSDTMP-编译器架构.md`、`GHiSDTMP-分层架构.md`（中文）、`GHiSDTMP-性能报告.md`（中英） |
+| `docs/` | `GHiSDTMP-使用手册.md`、`GHiSDTMP-编译器架构.md`、`GHiSDTMP-分层架构.md`、`GHiSDTMP-调度API.md`（中文）、`GHiSDTMP-性能报告.md`（中英） |
 | `assets/` | 图标 |
 | `CHANGELOG.md` / `LICENSE` / `VERSION` | 更新日志 / 许可证 / 版本 |
 
@@ -233,6 +243,12 @@ ghisllm gen <model.gguf> --prompt "你好" --max-new 64
 
 :: 6. GEMM 基准
 ghisgemm kernels\gemm\sgemm_128x128x16_t16x8_v4.Ghisprog --m 4096 --n 4096 --k 4096
+
+:: 7. 离线 RDNA3（gfx1100）WMMA 验证（不需要 gfx1100 硬件）
+ghisc wmma-selftest
+
+:: 8. 调度 API 演示（权重分类 + 按权重发射）
+ghisc sched
 ```
 
 ### 编译管线

@@ -37,6 +37,7 @@
 12. [当前限制](#12-当前限制)
 13. [本地 LLM 推理：ghisllm](#13-本地-llm-推理ghisllm)
 14. [GEMM 内核：ghisgemm](#14-gemm-内核ghisgemm)
+15. [调度 API 与 RDNA3 离线验证](#15-调度-api-与-rdna3-离线验证)
 
 ---
 
@@ -613,6 +614,8 @@ pub enum Arg<'a> {
 | `ghisc bench [file.Ghisprog]` | 用 RRDB 各层真实形状（`512x512 cin64 cout64` 基线、RDB conv1..5、conv_up1/2、conv_hr、conv_last）跑指定卷积内核（默认 `conv3x3_1.Ghisprog`，fp16 用 `conv3x3h_1.Ghisprog`），打印每次耗时与加权吞吐（GFLOP/s） |
 | `ghisc peak [fma_peak\|dot_peak\|pkfma_peak\|dotloop]` | 硬件指令峰值 / 计算循环微基准：fma（FP32 FMA）、dot2（FP16 点积累加）、pk_fma（f16x2 FMA）、dotloop（卷积同款 576 dot2 循环） |
 | `ghisc rrcheck` | 加载 `models/esrgan_x4_anime.pth`，用 CPU 参考实现与 GHiSDTMP 跑 12×12 与 16×20 两种输入，逐元素对比输出并打印 `max_diff` 与两侧耗时（fp32 阈值 1e-3，fp16 阈值 1e-2；`GHIS_FP16=0` 强制 fp32） |
+| `ghisc wmma-selftest` | 离线 RDNA3（gfx1100）WMMA 验证（17 项）：5 个候选编译静态检查（target / `v_wmma` 条数 / VGPR / LDS）、1 项 `gfx1031` 负向检查、10 项 fragment 布局模拟（rel ≤ 1e-5）、1 项门控检查；无需 gfx1100 硬件 |
+| `ghisc sched` | 调度 API 演示：打印权重分类表，乱序提交 4 个 `vector_add` 任务（background / normal / critical / high），按权重发射并校验输出 → `sched: ALL PASS` |
 
 示例输出：
 
@@ -947,4 +950,45 @@ ghisgemm <kernel.Ghisprog> [--m 4096] [--n 4096] [--k 4096] [--check 1] [--rep 5
 
 ---
 
-*本手册对应 GHiSDTMP v0.6（`src/compile/` 编译器，缓存键 `GHISDTMP_COMPILER_V20`：int8 dot4 / bits 内置 / uniform 查表 / HIP Graph；分层模块见 `docs/GHiSDTMP-分层架构.md`；`ghisllm` 本地 LLM 引擎；`ghisgemm` GEMM 基准）。*
+## 15. 调度 API 与 RDNA3 离线验证
+
+### 15.1 调度 API（`ghisdtmp::sched`）
+
+调度层（L4）只依赖 `runtime`（`Gpu` / `Kernel` / `Arg`），不依赖 `lang` / `compile` / `host`。
+完整规范见 `docs/GHiSDTMP-调度API.md`。权重 `weight ∈ 1..=1000`，四类：
+
+| 类别 | 规范名 | 权重区间 | 默认权重 | 典型用途 |
+|---|---|---:|---:|---|
+| `WeightClass::Critical` | `critical` | 800..=1000 | 1000 | 交互式 decode 的当前 token |
+| `WeightClass::High` | `high` | 400..=799 | 600 | prefill、交互式后续步骤 |
+| `WeightClass::Normal` | `normal` | 100..=399 | 200 | 批处理、基准 |
+| `WeightClass::Background` | `background` | 1..=99 | 50 | 预热、预取、后台清理 |
+
+核心调用：
+
+```rust
+use ghisdtmp::sched::{Scheduler, Task, WeightClass};
+
+let mut sched = Scheduler::new();
+sched.submit(Task::with_class("decode-token", WeightClass::Critical, k, grid, args));
+let records = sched.execute(gpu)?;   // critical → high → normal → background，同权重 FIFO
+```
+
+- 排序：类别高→低 → 同类权重高→低 → 同权重按提交序号 FIFO（`Scheduler::plan` 可先看顺序）。
+- `Weight::new(0)` 返回错误（非法权重）；`WeightClass::classify(w)` 给类别；`WeightClass::range()` 给区间。
+- 回归：`ghisc sched` → `sched: ALL PASS`（4 个 `vector_add` 任务，输出 `max_diff=0.000000`）。
+
+### 15.2 RDNA3（gfx1100）离线验证
+
+- `ghisc wmma-selftest`：17 项离线检查 `ALL PASS`（本机 gfx1031）。
+  - 5 个候选内核编译静态检查：target = gfx1100、`v_wmma_f32_16x16x16_f16` 8–16 条、打印 VGPR/SGPR/LDS；
+  - 负向：把 `#[target(gfx1100)]` 改为 `#[target(gfx1031)]` 必须以「wmma_init 只在 gfx1100 目标可用」拒绝；
+  - 10 项 fragment 布局模拟：Rust 版 `ghisdtmp::rdna3`（与 `tools/sim_wmma_gemm.py` 同语义），
+    每候选两种形状（边界块 `BM+13 × BN+5 × 2·BK`、整块 `BM × BN × BK`），相对误差 ≤ 1e-5；
+  - 门控：`arch=gfx1031 is_gfx1100=false`，`GHIS_WMMA_TILES` 未设时 `wmma_tiles=false`（默认关）。
+- 硬件实测（gfx1100 上的 TFLOP/s、prefill tok/s、rocprofv3 occupancy）见 `docs/GHiSDTMP-gfx1100-WMMA.md` §8，仍需 gfx1100 机器。
+- v0.0.4 修复：`hgemm_wmma_64x128x32` 原 128 线程配置超 256 VGPR 无法编译，已改为 256 线程 / NT=2 重新生成。
+
+---
+
+*本手册对应 GHiSDTMP v0.0.4（`src/compile/` 编译器，缓存键 `GHISDTMP_COMPILER_V23`；分层模块见 `docs/GHiSDTMP-分层架构.md`；调度 API 见 `docs/GHiSDTMP-调度API.md`；`ghisllm` 本地 LLM 引擎；`ghisgemm` GEMM 基准）。*

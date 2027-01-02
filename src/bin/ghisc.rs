@@ -16,6 +16,8 @@ fn usage() -> i32 {
     eprintln!("  ghisc bench                                  测量 conv3x3 吞吐");
     eprintln!("  ghisc rrcheck                                对比 GHiSDTMP 与 CPU 参考的 RRDB 输出");
   eprintln!("  ghisc peak [fma_peak|dot_peak|pkfma_peak|dotloop]  硬件指令峰值 / 计算循环微基准");
+    eprintln!("  ghisc wmma-selftest                          离线 RDNA3(gfx1100) WMMA 验证：fragment 模拟 + 编译检查 + 门控");
+    eprintln!("  ghisc sched                                  调度 API 演示：权重分类 + 按权重发射 vector_add");
     2
 }
 
@@ -28,6 +30,8 @@ fn main() {
         Some("bench") => cmd_bench(args.get(2).map(|s| s.as_str())),
         Some("rrcheck") => cmd_rrcheck(),
         Some("peak") => cmd_peak(args.get(2).map(|s| s.as_str())),
+        Some("wmma-selftest") => cmd_wmma_selftest(),
+        Some("sched") => cmd_sched(),
         _ => usage(),
     };
     std::process::exit(code);
@@ -1129,4 +1133,302 @@ fn run_conv_case(
     // Print grid shape for perf reference.
     println!("         grid={:?} workgroup={:?}", grid, k.workgroup());
     Ok(okline)
+}
+
+// ---------------------------------------------------------------------------
+// wmma-selftest — 离线 RDNA3 (gfx1100) WMMA 验证（无 gfx1100 硬件也能跑）
+// ---------------------------------------------------------------------------
+
+fn cmd_wmma_selftest() -> i32 {
+    use ghisdtmp::rdna3::{self, WMMA_KERNELS};
+    let root = find_root();
+    let tools = match find_tools_or_err(&root) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let work = root.join("tmp").join("ghis");
+    println!("GHiSDTMP RDNA3 (gfx1100) WMMA selftest — 离线：编译静态检查 + fragment 模拟 + 门控");
+    let mut pass = 0u32;
+    let mut fail = 0u32;
+
+    // ---- 1. 静态编译检查：5 个候选内核必须能编到 gfx1100，汇编含 v_wmma ----
+    let mut first_src: Option<(String, String)> = None;
+    for cfg in &WMMA_KERNELS {
+        let path = root.join(cfg.file);
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("  [FAIL] {}: 读取 {} 失败: {e}", cfg.name, cfg.file);
+                fail += 1;
+                continue;
+            }
+        };
+        match compile_source(&src, &tools, &work) {
+            Ok(c) => {
+                let n_wmma = c.assembly.matches("v_wmma_f32_16x16x16_f16").count();
+                let gfx1100 = c.assembly.contains("amdgcn-amd-amdhsa--gfx1100");
+                let mut vgpr = 0u32;
+                let mut sgpr = 0u32;
+                for line in c.assembly.lines() {
+                    let t = line.trim();
+                    if let Some(v) = t.strip_prefix(".amdhsa_next_free_vgpr ") {
+                        vgpr = vgpr.max(v.trim().parse::<u32>().unwrap_or(0));
+                    }
+                    if let Some(v) = t.strip_prefix(".amdhsa_next_free_sgpr ") {
+                        sgpr = sgpr.max(v.trim().parse::<u32>().unwrap_or(0));
+                    }
+                }
+                let shared = c.kernels.iter().map(|k| k.group_bytes).max().unwrap_or(0);
+                let ok = gfx1100 && n_wmma > 0 && !c.hsaco.is_empty();
+                println!(
+                    "  {} compile {}: target=gfx1100:{} v_wmma={} hsaco={}B vgpr={} sgpr={} shared={}B",
+                    if ok { "[PASS]" } else { "[FAIL]" },
+                    cfg.name,
+                    if gfx1100 { "yes" } else { "no" },
+                    n_wmma,
+                    c.hsaco.len(),
+                    vgpr,
+                    sgpr,
+                    shared
+                );
+                if ok {
+                    pass += 1;
+                } else {
+                    fail += 1;
+                }
+                if first_src.is_none() {
+                    first_src = Some((cfg.name.to_string(), src));
+                }
+            }
+            Err(e) => {
+                println!("  [FAIL] compile {}: {e}", cfg.name);
+                fail += 1;
+            }
+        }
+    }
+
+    // ---- 2. 负向检查：把 target 改成 gfx1031 后必须被编译器拒绝 ----
+    if let Some((name, src)) = &first_src {
+        if src.contains("#[target(gfx1100)]") {
+            let bad = src.replacen("#[target(gfx1100)]", "#[target(gfx1031)]", 1);
+            match compile_source(&bad, &tools, &work) {
+                Err(e) if e.contains("gfx1100") => {
+                    println!("  [PASS] negative {name} @gfx1031 rejected: {}", e.lines().next().unwrap_or(""));
+                    pass += 1;
+                }
+                Err(e) => {
+                    println!("  [FAIL] negative {name} @gfx1031: unexpected error: {}", e.lines().next().unwrap_or(""));
+                    fail += 1;
+                }
+                Ok(_) => {
+                    println!("  [FAIL] negative {name} @gfx1031: compiled, but wmma is gfx1100-only");
+                    fail += 1;
+                }
+            }
+        } else {
+            println!("  [FAIL] negative {name}: source has no #[target(gfx1100)] attribute");
+            fail += 1;
+        }
+    }
+
+    // ---- 3. fragment-layout 模拟器：每个候选 2 种形状（边界块 + 整块） ----
+    for cfg in &WMMA_KERNELS {
+        let shapes = [
+            ("edge", cfg.bm + 13, cfg.bn + 5, 2 * cfg.bk),
+            ("full", cfg.bm, cfg.bn, cfg.bk),
+        ];
+        for (label, m, n, k) in shapes {
+            let (diff, rel) = rdna3::check(cfg, m, n, k, 7);
+            let ok = rel <= 1e-5;
+            println!(
+                "  {} sim {} [{}] {}x{}x{}: max|C-ref|={:.3e} rel={:.3e} (tol rel 1e-5)",
+                if ok { "[PASS]" } else { "[FAIL]" },
+                cfg.name,
+                label,
+                m,
+                n,
+                k,
+                diff,
+                rel
+            );
+            if ok {
+                pass += 1;
+            } else {
+                fail += 1;
+            }
+        }
+    }
+
+    // ---- 4. 门控：架构判断 + GHIS_WMMA_TILES 默认关 ----
+    match gpu(&root) {
+        Ok(g) => {
+            let arch = g.device_arch();
+            let is1100 = g.is_gfx1100();
+            let env_raw = std::env::var("GHIS_WMMA_TILES").ok();
+            let env_on = env_raw.as_deref() == Some("1");
+            let enabled = is1100 && env_on;
+            let ok = is1100 == (arch == "gfx1100");
+            println!(
+                "  {} gate: arch={} is_gfx1100={} GHIS_WMMA_TILES={} -> wmma_tiles={}",
+                if ok { "[PASS]" } else { "[FAIL]" },
+                arch,
+                is1100,
+                env_raw.as_deref().unwrap_or("<unset>=off"),
+                enabled
+            );
+            if ok {
+                pass += 1;
+            } else {
+                fail += 1;
+            }
+        }
+        Err(e) => println!("  [SKIP] gate: 运行时不可用 ({e})"),
+    }
+
+    println!("RDNA3 selftest: {pass} PASS, {fail} FAIL");
+    if fail == 0 {
+        println!("RDNA3 selftest: ALL PASS");
+        0
+    } else {
+        1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sched — 调度 API 演示：权重分类 + 按权重顺序发射 vector_add
+// ---------------------------------------------------------------------------
+
+fn cmd_sched() -> i32 {
+    use ghisdtmp::sched::{Scheduler, Task, Weight, WeightClass};
+    let root = find_root();
+    let tools = match find_tools_or_err(&root) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let gpu = match gpu(&root) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("初始化 GHiSDTMP 运行时失败: {e}");
+            return 1;
+        }
+    };
+    let work = root.join("tmp").join("ghis");
+    let cache = root.join("data").join("ghis_cache");
+    let prog = match load_prog(gpu, &root, &tools, &work, &cache, "vector_add.Ghisprog") {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let k = match prog.kernel("vector_add") {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+
+    println!("调度权重分类（weight ∈ {}..={}）：", ghisdtmp::sched::WEIGHT_MIN, ghisdtmp::sched::WEIGHT_MAX);
+    for c in WeightClass::ALL {
+        let (lo, hi) = c.range();
+        println!(
+            "  {:<10} rank={} range={:>3}..={:<4} default={}",
+            c.name(),
+            c.rank(),
+            lo,
+            hi,
+            c.default_weight()
+        );
+    }
+
+    // 4 个任务：故意按 低→高 的类别顺序提交，验证调度器按权重重新排序
+    let n = 4096usize;
+    let grid = (((n as u32) + 63) / 64, 1, 1);
+    let jobs: [(WeightClass, &str); 4] = [
+        (WeightClass::Background, "warmup-copy"),
+        (WeightClass::Normal, "batch-job"),
+        (WeightClass::Critical, "decode-token"),
+        (WeightClass::High, "prefill-chunk"),
+    ];
+    let mut buffers = Vec::new();
+    for (i, _) in jobs.iter().enumerate() {
+        let a: Vec<f32> = (0..n).map(|x| (x as f32 * 0.01 + i as f32)).collect();
+        let b: Vec<f32> = (0..n).map(|x| (x as f32 * 0.02 + 2.0 * i as f32)).collect();
+        let out = vec![0f32; n];
+        let ba = match Gpu::alloc(gpu, n * 4) { Ok(b) => b, Err(e) => { eprintln!("{e}"); return 1; } };
+        let bb = match Gpu::alloc(gpu, n * 4) { Ok(b) => b, Err(e) => { eprintln!("{e}"); return 1; } };
+        let bo = match Gpu::alloc(gpu, n * 4) { Ok(b) => b, Err(e) => { eprintln!("{e}"); return 1; } };
+        if let Err(e) = ba.upload_f32(&a).and_then(|_| bb.upload_f32(&b)).and_then(|_| bo.upload_f32(&out)) {
+            eprintln!("{e}");
+            return 1;
+        }
+        buffers.push((ba, bb, bo, a, b, n));
+    }
+
+    let mut sched: Scheduler = Scheduler::new();
+    for (i, (class, name)) in jobs.iter().enumerate() {
+        let (ref ba, ref bb, ref bo, _, _, _) = buffers[i];
+        let args = vec![Arg::Buffer(ba), Arg::Buffer(bb), Arg::Buffer(bo), Arg::U32(n as u32)];
+        let t = Task::with_class(*name, *class, k, grid, args);
+        let seq = sched.submit(t);
+        println!("  submit #{seq} {name:<13} class={:<10} weight={}", class.name(), class.default_weight());
+    }
+    // 顺带演示 Weight::new 校验
+    match Weight::new(0) {
+        Err(e) => println!("  weight-check: Weight::new(0) -> Err({e})"),
+        Ok(_) => println!("  [FAIL] Weight::new(0) accepted"),
+    }
+    let plan: Vec<String> = sched.plan().iter().map(|t| t.name.clone()).collect();
+    println!("  plan order: {}", plan.join(" -> "));
+
+    let records = match sched.execute(gpu) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("调度发射失败: {e}");
+            return 1;
+        }
+    };
+    println!("  dispatch order:");
+    let mut ok = true;
+    for r in &records {
+        println!("    seq={} {:<13} class={:<10} weight={} grid={:?}", r.seq, r.name, r.class.name(), r.weight, r.grid);
+    }
+    let want = ["decode-token", "prefill-chunk", "batch-job", "warmup-copy"];
+    let got: Vec<&str> = records.iter().map(|r| r.name.as_str()).collect();
+    if got != want {
+        println!("  [FAIL] dispatch order {got:?} != {want:?}");
+        ok = false;
+    }
+
+    // 数值校验：每个任务的输出必须等于 a + b
+    for (i, (_, _, bo, a, b, n)) in buffers.iter().enumerate() {
+        let mut out = vec![0f32; *n];
+        if let Err(e) = bo.download_f32(&mut out) {
+            eprintln!("{e}");
+            return 1;
+        }
+        let mut maxd = 0f32;
+        for j in 0..*n {
+            maxd = maxd.max((out[j] - (a[j] + b[j])).abs());
+        }
+        let pass = maxd == 0.0;
+        if !pass {
+            ok = false;
+        }
+        println!("  {} job {} ({}): max_diff={:.6}", if pass { "[PASS]" } else { "[FAIL]" }, jobs[i].1, jobs[i].0.name(), maxd);
+    }
+    if ok {
+        println!("sched: ALL PASS");
+        0
+    } else {
+        println!("sched: FAIL");
+        1
+    }
 }

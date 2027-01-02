@@ -157,7 +157,7 @@ def main():
         ("hgemm_wmma_128x64x32", 128, 64, 32, 256, 2),
         ("hgemm_wmma_128x64x64", 128, 64, 64, 256, 2),
         ("hgemm_wmma_128x128x32", 128, 128, 32, 256, 4),
-        ("hgemm_wmma_64x128x32", 64, 128, 32, 128, 4),
+        ("hgemm_wmma_64x128x32", 64, 128, 32, 256, 2),
     ]
     allok = True
     for (name, BM, BN, BK, threads, NT) in cases:

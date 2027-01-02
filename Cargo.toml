@@ -1,6 +1,6 @@
 [package]
 name = "ghisdtmp"
-version = "0.0.3-beta"
+version = "0.0.4"
 edition = "2021"
 autobins = false
 description = "GHiSDTMP — GPU High-Speed Direct Translation Machine Programming (gfx1031 compiler + HIP runtime)"

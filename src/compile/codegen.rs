@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use crate::kernel::KernelInfo;
 use crate::lang::ast::*;
-use crate::lang::parser::lit_of;
 
 const ZERO_V: u32 = 3; // v3 is permanently zero
 

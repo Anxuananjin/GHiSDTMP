@@ -1,6 +1,6 @@
 # GHiSDTMP 编译器与运行时架构
 
-版本：V0.0.3-beta（编译器缓存键 `GHISDTMP_COMPILER_V23`）
+版本：V0.0.4（编译器缓存键 `GHISDTMP_COMPILER_V23`）
 
 GHiSDTMP 编译器与运行时写在 `ghisdtmp` 库（`src/lib.rs`，纯 Rust，只依赖 `std`），按层分为
 `src/lang/`（前端）、`src/compile/`（编译器）、`src/runtime/`（HIP 运行时）与 `src/kernel.rs`、`src/host.rs`；

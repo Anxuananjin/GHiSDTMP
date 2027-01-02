@@ -799,14 +799,6 @@ impl Parser {
     }
 }
 
-pub(crate) fn lit_of(e: &Expr) -> Option<(bool, u32)> {
-    match e {
-        Expr::Int(v) => Some((false, *v)),
-        Expr::Float(f) => Some((true, f.to_bits())),
-        _ => None,
-    }
-}
-
 pub fn parse_program(src: &str) -> Result<Program, String> {
     let toks = tokenize(src)?;
     let mut p = Parser { t: toks, p: 0 };

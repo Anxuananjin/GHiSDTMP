@@ -167,3 +167,13 @@ pub struct KernelDef {
 pub struct Program {
     pub kernels: Vec<KernelDef>,
 }
+
+/// 字面量折叠辅助（`Int` / `Float` → `(是否浮点, 位模式)`）。
+/// 放在 AST 层，编译器（L2）只依赖 `lang::ast`，不再回头引用 `lang::parser`。
+pub(crate) fn lit_of(e: &Expr) -> Option<(bool, u32)> {
+    match e {
+        Expr::Int(v) => Some((false, *v)),
+        Expr::Float(f) => Some((true, f.to_bits())),
+        _ => None,
+    }
+}

@@ -18,7 +18,9 @@
 | `gen_llm_batch.py` | `kernels/llm/*_b*` | LLM 批处理（prefill）内核 |
 | `gen_gemm_wmma.py` | `kernels/gemm/hgemm_wmma_*` | gfx1100 WMMA FP16 GEMM（`v_wmma_f32_16x16x16_f16`，双缓冲 LDS，预取） |
 | `sim_wmma_gemm.py` | — | WMMA GEMM 的 Python 参考模拟器（按 RDNA3 fragment 布局逐索引验证，无需 GPU） |
+| `sim_wmma_perf.py` | — | WMMA 吞吐解析屋顶线模型（无 GPU，按内核指令数估算 TFLOP/s） |
 | `gen_gemm_sprint.py` | `kernels/gemm/*_v5` / `*_v4` | SGEMM v5 / HGEMM f16 v4（ld4 预取流水线） |
 | `autotune_gemm.py` | `.tmp_m2/` | GEMM tile 形状扫描排序（用 ghisgemm 计时） |
+| `make_perf_chart.py` | `docs/charts/` | 生成性能条形图（PNG + SVG） |
 
 脚本里的输出根目录按脚本所在位置相对计算（`tools/` 的上一级即项目根），直接运行即可把内核写回 `kernels\`。

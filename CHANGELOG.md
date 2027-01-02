@@ -1,5 +1,48 @@
 # 更新日志
 
+## V0.0.4（正式版，2027-01-02）
+
+> 版本号 `0.0.4`（`VERSION`、`Cargo.toml`、安装包 `GHiSDTMP-v0.0.4-Setup.exe`）。
+
+### RDNA3 (gfx1100) 测试收尾
+- 新增 `ghisc wmma-selftest`：无 gfx1100 硬件也能跑的离线验证套件（17 项）：5 个候选内核的 gfx1100
+  编译静态检查（目标、`v_wmma_f32_16x16x16_f16` 条数、VGPR/SGPR/LDS、`.hsaco` 大小）、1 项负向检查
+  （`#[target(gfx1031)]` 必须被拒绝）、10 项 fragment 布局模拟（每个候选 2 种形状，相对误差 ≤ 1e-5，
+  实测 1.2e-7–3.6e-7）、1 项门控检查（gfx1031 上 `is_gfx1100()=false`，`GHIS_WMMA_TILES` 默认关）。
+- 新增库层 `ghisdtmp::rdna3`（`src/rdna3.rs`，纯数学叶子，只依赖 `std`）：`tools/sim_wmma_gemm.py` 的
+  Rust 移植（f16 位转换、f16x2 打包、staging、ld8 fragment、WMMA 语义、累加器 store），导出
+  `WMMA_KERNELS`、`simulate`、`check`、`f16_bits_to_f32`、`f32_to_f16_bits`。
+- **修复**：`hgemm_wmma_64x128x32` 原配置 128 线程 / NT=4 需 >256 VGPR（`v256..v264`）无法编译；
+  `tools/gen_gemm_wmma.py` 改为 256 线程 / NT=2 重新生成（vgpr 152、sgpr 22、shared 24576 B、waves/wg 8），
+  5 个候选全部可编译。`tools/sim_wmma_gemm.py` / `tools/sim_wmma_perf.py` 参数同步；
+  WMMA 文档 §4/§6.1/§7/§8 数据按当前内核刷新（128x64x32 vgpr 152、loop 99 等）。
+- WMMA 文档新增 §6.1「离线验证套件」；§8 硬件验收缺口保留（gfx1100 实测仍待硬件）。
+
+### 分层解耦与依赖梳理
+- `compile` 不再依赖 `lang::parser`：`lit_of` 从 `src/lang/parser.rs` 移到 `src/lang/ast.rs`，
+  编译器只 `use crate::lang::ast::*`。
+- LLM 引擎整体移入库层：`src/bin/llm.rs`（3033 行）→ `src/llm/mod.rs`（`ghisdtmp::llm`，
+  `use crate::{compile, host, runtime}`）；`src/bin/llm.rs` 变为 5 行薄壳（`ghisdtmp::llm::cli_main()`）。
+- 新增 L5 验证模块 `src/rdna3.rs`（纯 std，无依赖）。
+- `docs/GHiSDTMP-分层架构.md` 重写：分层图（L0–L5 + 驱动）、逐模块依赖表、11 条分层契约、
+  v0.0.4 解耦改动表、驱动依赖表、外部宿主最小用法。
+
+### 调度 API 与权重分类规范
+- 新增 L4 调度层 `ghisdtmp::sched`（`src/sched/mod.rs`，只依赖 `runtime`）：`WeightClass`、`Weight`、
+  `Task`、`Scheduler`（`submit` / `plan` / `execute` / `clear`）、`DispatchRecord`；库根
+  `pub use sched::{DispatchRecord, Scheduler, Task, Weight, WeightClass}`。
+- **权重分类规范**：`weight ∈ 1..=1000`，四类固定区间——
+  `critical` = `Critical` 800..=1000（默认 1000）、`high` = `High` 400..=799（默认 600）、
+  `normal` = `Normal` 100..=399（默认 200）、`background` = `Background` 1..=99（默认 50）；
+  `0` 与 `> 1000` 非法（`Weight::new` 报错、`Weight::saturating` 夹紧）；
+  `WeightClass::classify` / `from_name` / `range` / `rank` / `default_weight`。
+- **调度顺序**：类别高→低 → 同类权重高→低 → 同权重 FIFO（提交序号）。`Scheduler::execute`
+  按序 `Gpu::launch` 后同步一次并返回发射记录。
+- 新增 `ghisc sched` 演示：乱序提交 4 个 `vector_add` 任务（background/normal/critical/high），
+  打印分类表、plan、发射顺序，校验输出 `max_diff=0.000000` → `sched: ALL PASS`。
+- 新文档 `docs/GHiSDTMP-调度API.md`（权重分类规范、顺序规范、API 参考、最小用法、CLI 演示、
+  LLM 权重映射建议）；`ghisc` usage、`ghisc wmma-selftest`、`ghisc sched` 同步写入 README / 使用手册。
+
 ## V0.0.3-beta（测试版，2027-01-02）
 
 > 版本号 `0.0.3-beta`（`VERSION`、`Cargo.toml`、安装包文件名 `GHiSDTMP-v0.0.3-beta-Setup.exe`）。

@@ -1,4 +1,4 @@
-# GHiSDTMP Performance Report — V0.0.3-beta
+# GHiSDTMP Performance Report — V0.0.3-beta（随 V0.0.4 发布，数据未变）
 
 Test platform: AMD Radeon RX 6700 XT (gfx1031, 40 CU, 12 GB), Windows x64, HIP runtime `native/hip/amdhip64_7.dll`.
 All numbers are measured, not estimated; reproduction commands are at the end.
