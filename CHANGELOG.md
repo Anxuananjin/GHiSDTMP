@@ -43,6 +43,14 @@
 - 新文档 `docs/GHiSDTMP-调度API.md`（权重分类规范、顺序规范、API 参考、最小用法、CLI 演示、
   LLM 权重映射建议）；`ghisc` usage、`ghisc wmma-selftest`、`ghisc sched` 同步写入 README / 使用手册。
 
+### 性能对比条形图（v0.0.4，`tools/make_perf_chart_v004.py` → `docs/charts/`）
+- `perf_v0.0.4_runtime.{png,svg}`：Vulkan / 原生 ROCm（不可用）/ Ghi 的 decode 与 prefill 对比；
+  Ghi v0.0.4 复测 decode 45.4 tok/s 端到端 / 48.1 纯前向、prefill 92.9 tok/s（881 token，9.49 s）；Vulkan 54.6 / 487.9 不变。
+- `perf_v0.0.4_gemm.{png,svg}`：SGEMM v5 11.29 T vs fma_peak 12.55 T、HGEMM v4 21.35 T vs dot_peak 24.66 T（4096³，`--rep 3`）。
+- `perf_v0.0.4_rdna3_wmma.{png,svg}`：RDNA3（gfx1100）WMMA 解析屋顶线模型对比——RX 7900 XTX 上 5 个候选
+  128x128x32 达 61.4 T（WMMA 峰值），其余 DRAM-bound 41.0 / 30.7 T；三档 SKU 的 WMMA 峰值 61.4 / 51.6 / 46.0 T vs FP32 VALU 30.7 / 25.8 / 23.0 T。
+- README（英/中）、性能报告（§2.6、§3.1、中文摘要）与使用手册 §13.5 嵌入 v0.0.4 图表与复测数据。
+
 ## V0.0.3-beta（测试版，2027-01-02）
 
 > 版本号 `0.0.3-beta`（`VERSION`、`Cargo.toml`、安装包文件名 `GHiSDTMP-v0.0.3-beta-Setup.exe`）。

@@ -126,27 +126,31 @@ See `docs/GHiSDTMP-使用手册.md` (language reference, host API, kernel catalo
 
 | Workload | Measured |
 |---|---|
-| LLM decode (DeepSeek R1 0528 Qwen3 8B Q4_K_M, HIP Graph) | ~48–49 tok/s (20.4–21.0 ms/token) |
+| LLM decode (DeepSeek R1 0528 Qwen3 8B Q4_K_M, HIP Graph) | **48.1 tok/s** pure forward (20.78 ms/token); 45.4 tok/s end-to-end (`gen`, 64 token) |
 | LLM batch prefill (86-token prompt, 8-token batch) | **123.6 tok/s** (46.9 tok/s with batch off) |
-| FP32 SGEMM (`sgemm_128x128x16_t16x8_v5`, 4096³) | **11.32 TFLOP/s** |
-| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`, 4096³) | **21.71 TFLOP/s** |
-| FP32 / FP16 peak microbenchmarks | 12.52 / 25.26 TFLOP/s |
+| LLM prefill (881-token prompt, v0.0.4) | **92.9 tok/s** (9.49 s) |
+| FP32 SGEMM (`sgemm_128x128x16_t16x8_v5`, 4096³) | **11.29 TFLOP/s** |
+| FP16 HGEMM (`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`, 4096³) | **21.35 TFLOP/s** |
+| FP32 / FP16 peak microbenchmarks (v0.0.4) | 12.55 / 24.66 TFLOP/s |
 
-Backend comparison (same GGUF, greedy, 2027-01-02; see `docs/GHiSDTMP-性能报告.md` §2.5):
+Backend comparison (same GGUF, greedy, 2027-01-02; see `docs/GHiSDTMP-性能报告.md` §2.5–2.6):
 
 | Backend | Decode (tok/s) | Prefill (tok/s) |
 |---|---|---|
 | Ollama 0.40.23 — Vulkan | 54.6 | 487.9 (883-token prompt) |
 | Native ROCm (Ollama `rocm_v7_1` / HIP SDK 7.2.1) | unavailable on gfx1031 | unavailable on gfx1031 |
-| **GhiSDTMP v0.0.3-beta** | 45.1 end-to-end / 47.6 pure forward | 93.4 (881-token prompt) |
+| **GhiSDTMP v0.0.4** | 45.4 end-to-end / 48.1 pure forward | 92.9 (881-token prompt) |
 
-![LLM backend comparison](docs/charts/perf_v0.0.3_llm_backends.png)
+![v0.0.4 runtime comparison: Vulkan vs ROCm vs Ghi](docs/charts/perf_v0.0.4_runtime.png)
 
-![Ghi GEMM vs peak](docs/charts/perf_v0.0.3_gemm.png)
+![v0.0.4 Ghi GEMM vs peak](docs/charts/perf_v0.0.4_gemm.png)
+
+![v0.0.4 RDNA3 WMMA modeled comparison](docs/charts/perf_v0.0.4_rdna3_wmma.png)
 
 Native ROCm could not be loaded on this gfx1031 card (`no ROCm-capable device is detected`; HIP SDK
 `hipInfo.exe` and the ROCm `llama-server.exe` both exit `0xC0000005`), so it is drawn as unavailable.
-Charts: `tools/make_perf_chart.py`. Details: `docs/GHiSDTMP-性能报告.md` (English + 中文).
+RDNA3 (gfx1100) WMMA numbers are analytic roofline-model predictions (`tools/sim_wmma_perf.py`) — this
+gfx1031 card has no WMMA instruction. Charts: `tools/make_perf_chart_v004.py`. Details: `docs/GHiSDTMP-性能报告.md` (English + 中文).
 ## License
 
 MITNC-1.0 (MIT + NO CLAUDE License); see `LICENSE` for the full text.
@@ -272,26 +276,30 @@ file.Ghisprog
 
 | 项目 | 实测 |
 |---|---|
-| LLM decode（DeepSeek R1 0528 Qwen3 8B Q4_K_M，HIP Graph） | ~48–49 tok/s（20.4–21.0 ms/token） |
+| LLM decode（DeepSeek R1 0528 Qwen3 8B Q4_K_M，HIP Graph） | **48.1 tok/s** 纯前向（20.78 ms/token）；45.4 tok/s 端到端（`gen`，64 token） |
 | LLM 批量 prefill（86 token prompt，8 token 一批） | **123.6 tok/s**（关闭批处理 46.9 tok/s） |
-| FP32 SGEMM（`sgemm_128x128x16_t16x8_v5`，4096³） | **11.32 TFLOP/s** |
-| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`，4096³） | **21.71 TFLOP/s** |
-| FP32 / FP16 峰值微基准 | 12.52 / 25.26 TFLOP/s |
+| LLM prefill（881 token 提示，v0.0.4） | **92.9 tok/s**（9.49 s） |
+| FP32 SGEMM（`sgemm_128x128x16_t16x8_v5`，4096³） | **11.29 TFLOP/s** |
+| FP16 HGEMM（`hgemm_f16_128x128x32_t16x8_v4 --f16in 1`，4096³） | **21.35 TFLOP/s** |
+| FP32 / FP16 峰值微基准（v0.0.4） | 12.55 / 24.66 TFLOP/s |
 
-后端对比（同一 GGUF，贪心，2027-01-02；详见 `docs/GHiSDTMP-性能报告.md` §2.5）：
+后端对比（同一 GGUF，贪心，2027-01-02；详见 `docs/GHiSDTMP-性能报告.md` §2.5–2.6）：
 
 | 后端 | Decode（tok/s） | Prefill（tok/s） |
 |---|---|---|
 | Ollama 0.40.23 — Vulkan | 54.6 | 487.9（883 token 提示） |
 | 原生 ROCm（Ollama `rocm_v7_1` / HIP SDK 7.2.1） | gfx1031 上不可用 | gfx1031 上不可用 |
-| **GhiSDTMP v0.0.3-beta** | 45.1 端到端 / 47.6 纯前向 | 93.4（881 token 提示） |
+| **GhiSDTMP v0.0.4** | 45.4 端到端 / 48.1 纯前向 | 92.9（881 token 提示） |
 
-![LLM 后端对比](docs/charts/perf_v0.0.3_llm_backends.png)
+![v0.0.4 运行时对比：Vulkan / ROCm / Ghi](docs/charts/perf_v0.0.4_runtime.png)
 
-![Ghi GEMM 对比峰值](docs/charts/perf_v0.0.3_gemm.png)
+![v0.0.4 Ghi GEMM 对比峰值](docs/charts/perf_v0.0.4_gemm.png)
+
+![v0.0.4 RDNA3 WMMA 对比测试](docs/charts/perf_v0.0.4_rdna3_wmma.png)
 
 原生 ROCm 在本机 gfx1031 上无法加载设备（`no ROCm-capable device is detected`；HIP SDK `hipInfo.exe`
-与 ROCm `llama-server.exe` 均以 `0xC0000005` 退出），因此图中标为不可用而非 0。图表由 `tools/make_perf_chart.py` 生成。
+与 ROCm `llama-server.exe` 均以 `0xC0000005` 退出），因此图中标为不可用而非 0。RDNA3（gfx1100）WMMA
+数值为解析屋顶线模型预测（`tools/sim_wmma_perf.py`），本机 gfx1031 无 WMMA 指令。图表由 `tools/make_perf_chart_v004.py` 生成。
 详见 `docs/GHiSDTMP-性能报告.md`（英文 + 中文）。
 ### 许可
 

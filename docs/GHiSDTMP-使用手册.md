@@ -919,14 +919,21 @@ ghisllm gen      <model.gguf> --prompt "..." | --ids 1,2,3
 |---|---|---|
 | Ollama 0.40.23 — Vulkan | 54.6 | 487.9（883 token 提示） |
 | 原生 ROCm（Ollama `rocm_v7_1` / HIP SDK 7.2.1） | 不可用 | 不可用 |
-| **GhiSDTMP v0.0.3-beta** | 45.1 端到端（`gen` 64 token）/ 47.6 纯前向（`bench`） | 93.4（881 token 提示） |
+| **GhiSDTMP v0.0.4** | 45.4 端到端（`gen` 64 token）/ 48.1 纯前向（`bench`，20.78 ms/token） | 92.9（881 token 提示，9.49 s） |
 
-![LLM 后端对比](charts/perf_v0.0.3_llm_backends.png)
+![v0.0.4 运行时对比](charts/perf_v0.0.4_runtime.png)
+
+![v0.0.4 GEMM 对比峰值](charts/perf_v0.0.4_gemm.png)
+
+![v0.0.4 RDNA3 WMMA 对比测试](charts/perf_v0.0.4_rdna3_wmma.png)
 
 - 测 Ollama 前先 `keep_alive: 0` 卸载模型；Vulkan 的 prefill 要走带唯一前缀的提示，否则第二次起是前缀缓存命中（42k tok/s 的假数字）。
 - 原生 ROCm 在本机 gfx1031 上加载不了设备（`no ROCm-capable device is detected`；HIP SDK `hipInfo.exe` 以 `0xC0000005` 退出），图中标为不可用。
-- 复现：`tools/make_perf_chart.py` 生成图；`ghisllm gen <model> --ids 785,6722,315,9625,374 --max-new 64 --temp 0` 测端到端 decode；
-  `ghisllm bench <model> --n 16 --rep 4` 测纯前向；`ghisllm gen <model> --prompt <881 token 文本> --max-new 8 --temp 0` 测 prefill。
+- RDNA3（gfx1100）WMMA 图为解析屋顶线模型预测（`tools/sim_wmma_perf.py`），本机 gfx1031 无 WMMA 指令，非硬件实测。
+- 复现：`tools/make_perf_chart_v004.py` 生成 v0.0.4 图（v0.0.3 版为 `tools/make_perf_chart.py`）；
+  `ghisllm gen <model> --ids 785,6722,315,9625,374 --max-new 64 --temp 0` 测端到端 decode；
+  `ghisllm bench <model> --n 16 --rep 4` 测纯前向；`ghisllm gen <model> --prompt <881 token 文本> --max-new 2 --temp 0` 测 prefill；
+  `ghisgemm kernels/gemm/sgemm_128x128x16_t16x8_v5.Ghisprog --m 4096 --n 4096 --k 4096 --rep 3`（HGEMM 用 `hgemm_f16_128x128x32_t16x8_v4 --f16in 1`）测 GEMM。
 
 ## 14. GEMM 内核：ghisgemm
 
